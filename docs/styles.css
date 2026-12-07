@@ -598,6 +598,40 @@ html, body {
   color: var(--text);
 }
 
+.mic-btn.hidden {
+  display: none;
+}
+
+.capture-input.no-mic {
+  padding-right: 18px;
+}
+
+.home-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.shortcut-banner {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  padding: 12px 14px;
+  margin-bottom: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.shortcut-banner .btn {
+  padding: 8px 12px;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
 .mic-btn.recording {
   background: rgba(234, 88, 37, 0.16);
   color: var(--accent);

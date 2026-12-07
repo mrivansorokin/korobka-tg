@@ -1,0 +1,62 @@
+name: Korobka Reminders
+
+on:
+  schedule:
+    # 09:00, 12:00, 15:00, 19:00 MSK (UTC+3)
+    - cron: "0 6 * * *"
+    - cron: "0 9 * * *"
+    - cron: "0 12 * * *"
+    - cron: "0 16 * * *"
+  workflow_dispatch:
+    inputs:
+      kind:
+        description: "Тип напоминания (capture или evening)"
+        required: false
+        default: "capture"
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send Telegram reminder
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+          INPUT_KIND: ${{ github.event.inputs.kind }}
+        run: |
+          python3 - <<'EOF'
+          import datetime
+          import json
+          import os
+          import urllib.request
+
+          token = os.environ["BOT_TOKEN"]
+          chat_id = os.environ["CHAT_ID"]
+          input_kind = os.environ.get("INPUT_KIND", "").strip()
+          utc_hour = datetime.datetime.now(datetime.timezone.utc).hour
+
+          if input_kind == "evening" or (not input_kind and utc_hour == 16):
+              text = "🌙 Вечер! Если в коробке накопились дела — самое время разобрать их на завтра и неделю."
+          else:
+              text = "🧠 Не держи в голове — выгрузи все мысли и дела в Коробку."
+
+          payload = json.dumps({
+              "chat_id": chat_id,
+              "text": text,
+              "reply_markup": {
+                  "inline_keyboard": [[{
+                      "text": "📦 Открыть Коробку",
+                      "web_app": {"url": "https://mrivansorokin.github.io/korobka-tg/"}
+                  }]]
+              }
+          }).encode("utf-8")
+
+          req = urllib.request.Request(
+              f"https://api.telegram.org/bot{token}/sendMessage",
+              data=payload,
+              headers={"Content-Type": "application/json"},
+              method="POST",
+          )
+          with urllib.request.urlopen(req) as resp:
+              print(resp.read().decode("utf-8"))
+          EOF

@@ -27,10 +27,36 @@ const storage = {
   },
 };
 
+function getLocalIsoDate(offsetDays = 0) {
+  const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function rolloverTasks(tasks) {
+  const todayIso = getLocalIsoDate(0);
+  let changed = false;
+  for (const t of tasks) {
+    if (t.is_done) continue;
+    if (t.bucket === "today" && t.due_date && t.due_date < todayIso) {
+      t.due_date = todayIso;
+      changed = true;
+    } else if (t.bucket === "tomorrow" && t.due_date && t.due_date <= todayIso) {
+      t.bucket = "today";
+      t.due_date = todayIso;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 async function loadTasksFromStore() {
   const metaRaw = await storage.get("korobka_meta");
   if (!metaRaw) {
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = getLocalIsoDate(0);
     const now = new Date().toISOString();
     const seeded = [
       { id: 1, title: "встреча с Артуром", bucket: "inbox", due_date: null, is_done: false, created_at: now, done_at: null },
@@ -48,7 +74,11 @@ async function loadTasksFromStore() {
     chunks.push(await storage.get(`korobka_c_${i}`));
   }
   const raw = chunks.join("");
-  return raw ? JSON.parse(raw) : [];
+  const tasks = raw ? JSON.parse(raw) : [];
+  if (rolloverTasks(tasks)) {
+    await saveTasksToStore(tasks);
+  }
+  return tasks;
 }
 
 async function saveTasksToStore(tasks) {
@@ -63,13 +93,14 @@ async function saveTasksToStore(tasks) {
 const state = {
   tab: "inbox",
   inboxView: "card", // "card" | "list"
-  statsFilter: "done_today", // "done_today" | "inbox" | "done_total" | "trash"
+  statsFilter: "done_today", // "done_today" | "done_total" | "inbox" | "trash"
   tasks: [],
   user: { first_name: tg?.initDataUnsafe?.user?.first_name || "Друг" },
   pendingDateTaskId: null,
   editingTaskId: null,
   deferredIds: [],
   priorityTaskId: null,
+  completingId: null,
 };
 
 const TAB_TITLES = {
@@ -99,7 +130,7 @@ function haptic(type = "light") {
 }
 
 function getStats() {
-  const todayPrefix = new Date().toISOString().slice(0, 10);
+  const todayPrefix = getLocalIsoDate(0);
   const active = state.tasks.filter((t) => t.bucket !== "trash");
   return {
     inbox_count: active.filter((t) => t.bucket === "inbox" && !t.is_done).length,
@@ -131,7 +162,7 @@ function showToast(msg, onUndo = null) {
 
   el.classList.remove("hidden");
   clearTimeout(showToast._timer);
-  showToast._timer = setTimeout(() => el.classList.add("hidden"), onUndo ? 3400 : 2100);
+  showToast._timer = setTimeout(() => el.classList.add("hidden"), onUndo ? 3500 : 2100);
 }
 
 function escapeHtml(str) {
@@ -163,6 +194,10 @@ function nextId() {
   return state.tasks.reduce((max, t) => Math.max(max, t.id || 0), 0) + 1;
 }
 
+function sortActiveFirst(list) {
+  return [...list].sort((a, b) => Number(a.is_done) - Number(b.is_done));
+}
+
 async function addTask(title) {
   const clean = title.trim();
   if (!clean) return;
@@ -189,16 +224,10 @@ async function triageTask(taskId, bucket, dueDate = null, allowUndo = true) {
   const prevBucket = task.bucket;
   const prevDue = task.due_date;
 
-  const today = new Date();
   let resolvedDue = dueDate;
-  if (bucket === "today") resolvedDue = today.toISOString().slice(0, 10);
-  else if (bucket === "tomorrow") {
-    const tom = new Date(today);
-    tom.setDate(tom.getDate() + 1);
-    resolvedDue = tom.toISOString().slice(0, 10);
-  } else if (bucket !== "date") {
-    resolvedDue = null;
-  }
+  if (bucket === "today") resolvedDue = getLocalIsoDate(0);
+  else if (bucket === "tomorrow") resolvedDue = getLocalIsoDate(1);
+  else if (bucket !== "date") resolvedDue = null;
 
   task.bucket = bucket;
   task.due_date = resolvedDue;
@@ -245,14 +274,43 @@ async function saveTitle(taskId, newTitle) {
   render();
 }
 
-async function toggleDone(taskId) {
-  haptic("light");
+async function toggleDone(taskId, fromInboxCard = false) {
+  haptic("medium");
   const task = state.tasks.find((t) => t.id === taskId);
   if (!task) return;
+
+  if (fromInboxCard && !task.is_done) {
+    state.completingId = taskId;
+    render();
+    setTimeout(async () => {
+      state.completingId = null;
+      task.is_done = true;
+      task.done_at = `${getLocalIsoDate(0)}T${new Date().toTimeString().slice(0, 8)}`;
+      await saveTasksToStore(state.tasks);
+      showToast("Выполнено", async () => {
+        task.is_done = false;
+        task.done_at = null;
+        await saveTasksToStore(state.tasks);
+        render();
+      });
+      render();
+    }, 300);
+    return;
+  }
+
   task.is_done = !task.is_done;
-  task.done_at = task.is_done ? new Date().toISOString() : null;
+  task.done_at = task.is_done ? `${getLocalIsoDate(0)}T${new Date().toTimeString().slice(0, 8)}` : null;
   await saveTasksToStore(state.tasks);
   render();
+}
+
+function addToHomeScreen() {
+  haptic("light");
+  if (typeof tg?.addToHomeScreen === "function") {
+    tg.addToHomeScreen();
+  } else {
+    showToast("Нажми ⋯ сверху справа → «На экран „Домой“»");
+  }
 }
 
 function getOrderedInbox() {
@@ -329,12 +387,12 @@ function renderInbox() {
 
   const current = inbox[0];
   const isEditing = state.editingTaskId === current.id;
+  const isChecked = state.completingId === current.id;
 
   return `
     ${toolbar}
     <div class="inbox-stage">
       <div class="triage-card" id="triage-card" data-id="${current.id}">
-        <div class="swipe-hint" id="swipe-hint"></div>
         <div class="triage-badge">
           <div class="triage-badge-count">${inbox.length}</div>
           <div class="triage-badge-label">РАЗБИРАЕМ</div>
@@ -346,7 +404,7 @@ function renderInbox() {
               ? `<input type="text" class="triage-title-input" id="edit-title-input" value="${escapeHtml(current.title)}" maxlength="300" />`
               : `<h1 class="triage-title" data-action="edit-title" data-id="${current.id}" title="Нажми, чтобы изменить">${escapeHtml(current.title)}<span class="dot">.</span></h1>`
           }
-          <button class="circle-check" data-action="toggle" data-id="${current.id}" title="Отметить выполненным">
+          <button class="circle-check ${isChecked ? "checked" : ""}" data-action="toggle-card" data-id="${current.id}" title="Отметить выполненным">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="20 6 9 17 4 12"></polyline>
             </svg>
@@ -360,13 +418,13 @@ function renderInbox() {
           <button class="btn btn-trash" data-triage="trash" data-id="${current.id}">Вообще не надо</button>
         </div>
       </div>
-      <div class="swipe-tip">Свайп: вправо — сегодня · влево — не надо</div>
     </div>
   `;
 }
 
 function renderHome() {
-  const today = state.tasks.filter((t) => t.bucket === "today" && !t.is_done);
+  const today = sortActiveFirst(state.tasks.filter((t) => t.bucket === "today"));
+  const activeTodayCount = today.filter((t) => !t.is_done).length;
   const inboxCount = getStats().inbox_count;
   return `
     <div class="home-hero">
@@ -374,9 +432,15 @@ function renderHome() {
         <div class="triage-meta" style="margin-bottom:4px;">В КОРОБКЕ</div>
         <div style="font-size:22px;font-weight:800;">${inboxCount} дел ждут разбора</div>
       </div>
-      <button class="btn btn-orange" id="go-inbox-btn">Разобрать</button>
+      <div class="home-actions">
+        <button class="btn btn-orange" id="go-inbox-btn">Разобрать</button>
+      </div>
     </div>
-    <div class="section-label">На сегодня (${today.length})</div>
+    <div class="shortcut-banner">
+      <span>Вынести «Коробку» на экран iPhone</span>
+      <button class="btn btn-dark" id="home-screen-btn">На экран</button>
+    </div>
+    <div class="section-label">На сегодня (${activeTodayCount})</div>
     <div class="task-list">
       ${
         today.length
@@ -388,8 +452,8 @@ function renderHome() {
 }
 
 function renderDay() {
-  const today = state.tasks.filter((t) => t.bucket === "today");
-  const tomorrow = state.tasks.filter((t) => t.bucket === "tomorrow");
+  const today = sortActiveFirst(state.tasks.filter((t) => t.bucket === "today"));
+  const tomorrow = sortActiveFirst(state.tasks.filter((t) => t.bucket === "tomorrow"));
   return `
     <div class="section-label">Сегодня (${today.filter((t) => !t.is_done).length})</div>
     <div class="task-list">
@@ -411,10 +475,12 @@ function renderDay() {
 }
 
 function renderWeek() {
-  const week = state.tasks.filter((t) => t.bucket === "week" || t.bucket === "next_week");
-  const dated = state.tasks
-    .filter((t) => t.bucket === "date")
-    .sort((a, b) => (a.due_date || "").localeCompare(b.due_date || ""));
+  const week = sortActiveFirst(state.tasks.filter((t) => t.bucket === "week" || t.bucket === "next_week"));
+  const dated = sortActiveFirst(
+    state.tasks
+      .filter((t) => t.bucket === "date")
+      .sort((a, b) => (a.due_date || "").localeCompare(b.due_date || ""))
+  );
   return `
     <div class="section-label">На этой неделе (${week.filter((t) => !t.is_done).length})</div>
     <div class="task-list">
@@ -437,7 +503,7 @@ function renderWeek() {
 
 function renderStats() {
   const s = getStats();
-  const todayPrefix = new Date().toISOString().slice(0, 10);
+  const todayPrefix = getLocalIsoDate(0);
 
   let listTitle = "";
   let filtered = [];
@@ -490,97 +556,6 @@ function renderStats() {
   `;
 }
 
-function attachSwipeHandlers() {
-  const card = document.getElementById("triage-card");
-  if (!card || state.editingTaskId) return;
-
-  const taskId = Number(card.dataset.id);
-  const hint = document.getElementById("swipe-hint");
-  let startX = 0;
-  let startY = 0;
-  let dx = 0;
-  let dy = 0;
-  let tracking = false;
-  let lockedHorizontal = false;
-
-  const onStart = (x, y, target) => {
-    if (target.closest("button, input")) return;
-    startX = x;
-    startY = y;
-    dx = 0;
-    dy = 0;
-    tracking = true;
-    lockedHorizontal = false;
-  };
-
-  const onMove = (x, y, ev) => {
-    if (!tracking) return;
-    dx = x - startX;
-    dy = y - startY;
-
-    if (!lockedHorizontal) {
-      if (Math.abs(dy) > 14 && Math.abs(dy) > Math.abs(dx)) {
-        tracking = false;
-        return;
-      }
-      if (Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy) * 1.15) {
-        lockedHorizontal = true;
-        card.classList.add("swiping");
-      } else {
-        return;
-      }
-    }
-
-    if (ev && ev.cancelable) ev.preventDefault();
-    const rot = Math.max(-9, Math.min(9, dx * 0.045));
-    card.style.transform = `translate3d(${dx}px, 0, 0) rotate(${rot}deg)`;
-
-    if (dx > 40) {
-      hint.textContent = "НА СЕГОДНЯ";
-      hint.className = "swipe-hint right";
-      hint.style.opacity = Math.min(1, (dx - 35) / 50);
-    } else if (dx < -40) {
-      hint.textContent = "НЕ НАДО";
-      hint.className = "swipe-hint left";
-      hint.style.opacity = Math.min(1, (-dx - 35) / 50);
-    } else {
-      hint.style.opacity = 0;
-    }
-  };
-
-  const onEnd = () => {
-    if (!tracking) return;
-    tracking = false;
-    const wasHorizontal = lockedHorizontal;
-    lockedHorizontal = false;
-    card.classList.remove("swiping");
-    if (!wasHorizontal) return;
-
-    card.style.transition = "transform 0.2s ease, opacity 0.2s ease";
-    if (dx > 88) {
-      card.style.transform = "translate3d(290px, 0, 0) rotate(11deg)";
-      card.style.opacity = "0";
-      setTimeout(() => triageTask(taskId, "today"), 150);
-    } else if (dx < -88) {
-      card.style.transform = "translate3d(-290px, 0, 0) rotate(-11deg)";
-      card.style.opacity = "0";
-      setTimeout(() => triageTask(taskId, "trash"), 150);
-    } else {
-      card.style.transform = "";
-      hint.style.opacity = 0;
-    }
-  };
-
-  card.addEventListener("touchstart", (e) => {
-    if (e.touches.length === 1) onStart(e.touches[0].clientX, e.touches[0].clientY, e.target);
-  }, { passive: true });
-  card.addEventListener("touchmove", (e) => {
-    if (e.touches.length === 1) onMove(e.touches[0].clientX, e.touches[0].clientY, e);
-  }, { passive: false });
-  card.addEventListener("touchend", onEnd);
-  card.addEventListener("touchcancel", onEnd);
-}
-
 function render() {
   document.getElementById("topbar-title").textContent = TAB_TITLES[state.tab];
 
@@ -600,7 +575,6 @@ function render() {
   const main = document.getElementById("main-content");
   if (state.tab === "inbox") {
     main.innerHTML = renderInbox();
-    if (state.inboxView === "card") attachSwipeHandlers();
     if (state.editingTaskId) {
       const inp = document.getElementById("edit-title-input");
       if (inp) {
@@ -624,67 +598,58 @@ function render() {
   else if (state.tab === "stats") main.innerHTML = renderStats();
 }
 
-// Voice Input (Web Speech API + graceful fallback)
+// Voice Input (only show button when Web Speech API is actually supported)
 const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-let recognition = null;
-let isRecording = false;
+const micBtn = document.getElementById("mic-btn");
+const captureInput = document.getElementById("capture-input");
 
-document.getElementById("mic-btn").addEventListener("click", () => {
-  const input = document.getElementById("capture-input");
-  const micBtn = document.getElementById("mic-btn");
-
-  if (!SpeechRec) {
-    input.focus();
-    showToast("Нажми микрофон на клавиатуре для диктовки");
-    return;
-  }
-
-  if (isRecording && recognition) {
-    recognition.stop();
-    return;
-  }
-
-  recognition = new SpeechRec();
-  recognition.lang = "ru-RU";
-  recognition.interimResults = true;
-  recognition.continuous = false;
-
-  const baseText = input.value ? input.value.trim() + " " : "";
-
-  recognition.onstart = () => {
-    isRecording = true;
-    micBtn.classList.add("recording");
-    haptic("light");
-  };
-
-  recognition.onresult = (event) => {
-    let transcript = "";
-    for (let i = 0; i < event.results.length; i++) {
-      transcript += event.results[i][0].transcript;
+if (!SpeechRec) {
+  micBtn.classList.add("hidden");
+  captureInput.classList.add("no-mic");
+} else {
+  let recognition = null;
+  let isRecording = false;
+  micBtn.addEventListener("click", () => {
+    if (isRecording && recognition) {
+      recognition.stop();
+      return;
     }
-    input.value = baseText + transcript;
-  };
+    recognition = new SpeechRec();
+    recognition.lang = "ru-RU";
+    recognition.interimResults = true;
+    recognition.continuous = false;
+    const baseText = captureInput.value ? captureInput.value.trim() + " " : "";
 
-  recognition.onerror = () => {
-    isRecording = false;
-    micBtn.classList.remove("recording");
-    input.focus();
-    showToast("Нажми микрофон на клавиатуре");
-  };
-
-  recognition.onend = () => {
-    isRecording = false;
-    micBtn.classList.remove("recording");
-    input.focus();
-  };
-
-  try {
-    recognition.start();
-  } catch (_) {
-    isRecording = false;
-    micBtn.classList.remove("recording");
-  }
-});
+    recognition.onstart = () => {
+      isRecording = true;
+      micBtn.classList.add("recording");
+      haptic("light");
+    };
+    recognition.onresult = (event) => {
+      let transcript = "";
+      for (let i = 0; i < event.results.length; i++) {
+        transcript += event.results[i][0].transcript;
+      }
+      captureInput.value = baseText + transcript;
+    };
+    recognition.onerror = () => {
+      isRecording = false;
+      micBtn.classList.remove("recording");
+      captureInput.focus();
+    };
+    recognition.onend = () => {
+      isRecording = false;
+      micBtn.classList.remove("recording");
+      captureInput.focus();
+    };
+    try {
+      recognition.start();
+    } catch (_) {
+      isRecording = false;
+      micBtn.classList.remove("recording");
+    }
+  });
+}
 
 document.getElementById("main-content").addEventListener("click", (e) => {
   const viewBtn = e.target.closest("[data-inbox-view]");
@@ -712,7 +677,7 @@ document.getElementById("main-content").addEventListener("click", (e) => {
       state.pendingDateTaskId = id;
       document.getElementById("date-modal-task").textContent = task ? task.title : "";
       const picker = document.getElementById("date-picker-input");
-      picker.value = new Date().toISOString().slice(0, 10);
+      picker.value = getLocalIsoDate(0);
       document.getElementById("date-modal").classList.remove("hidden");
       return;
     }
@@ -724,7 +689,8 @@ document.getElementById("main-content").addEventListener("click", (e) => {
   if (actionBtn) {
     const id = Number(actionBtn.dataset.id);
     const act = actionBtn.dataset.action;
-    if (act === "toggle") toggleDone(id);
+    if (act === "toggle") toggleDone(id, false);
+    if (act === "toggle-card") toggleDone(id, true);
     if (act === "to-inbox") triageTask(id, "inbox");
     if (act === "defer") deferTask(id);
     if (act === "pick-inbox") {
@@ -744,6 +710,10 @@ document.getElementById("main-content").addEventListener("click", (e) => {
     state.inboxView = "card";
     render();
   }
+
+  if (e.target.closest("#home-screen-btn")) {
+    addToHomeScreen();
+  }
 });
 
 document.querySelector(".bottom-nav").addEventListener("click", (e) => {
@@ -757,11 +727,14 @@ document.querySelector(".bottom-nav").addEventListener("click", (e) => {
 
 document.getElementById("capture-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const input = document.getElementById("capture-input");
-  const title = input.value;
-  if (!title.trim()) return;
-  input.value = "";
+  const title = captureInput.value;
+  if (!title.trim()) {
+    captureInput.focus();
+    return;
+  }
+  captureInput.value = "";
   await addTask(title);
+  captureInput.focus();
 });
 
 document.getElementById("theme-toggle").addEventListener("click", () => {
@@ -771,7 +744,7 @@ document.getElementById("theme-toggle").addEventListener("click", () => {
 });
 
 document.getElementById("profile-btn").addEventListener("click", () => {
-  showToast(`Привет, ${state.user.first_name}!`);
+  addToHomeScreen();
 });
 
 document.getElementById("date-cancel-btn").addEventListener("click", () => {

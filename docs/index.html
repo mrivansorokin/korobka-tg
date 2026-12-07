@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Коробка — дела без лишнего</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="topbar-title" id="topbar-title">ИНБОКС</div>
+      <div class="topbar-actions">
+        <button class="icon-btn" id="theme-toggle" aria-label="Сменить тему" title="Сменить тему"></button>
+        <button class="icon-btn" id="profile-btn" aria-label="Профиль" title="Профиль">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
+            <circle cx="12" cy="7" r="4"></circle>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <main class="main-content" id="main-content"></main>
+
+    <form class="capture-bar" id="capture-form" autocomplete="off">
+      <input
+        type="text"
+        id="capture-input"
+        class="capture-input"
+        placeholder="Накидай, что задумал..."
+        maxlength="300"
+      />
+      <button type="submit" class="capture-submit" aria-label="Добавить дело">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+          <path d="M12 5v14M5 12h14"></path>
+        </svg>
+      </button>
+    </form>
+
+    <nav class="bottom-nav" aria-label="Навигация">
+      <button class="nav-item" data-tab="home">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"></path>
+        </svg>
+        <span>Главный</span>
+      </button>
+      <button class="nav-item" data-tab="week">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="4" width="18" height="18" rx="3"></rect>
+          <path d="M16 2v4M8 2v4M3 10h18"></path>
+        </svg>
+        <span>Неделя</span>
+      </button>
+      <button class="nav-item" data-tab="day">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="4"></circle>
+          <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+        </svg>
+        <span>День</span>
+      </button>
+      <button class="nav-item active" data-tab="inbox">
+        <span class="nav-icon-wrap">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="22 12 16 12 14 15 10 15 8 12 2 12"></polyline>
+            <path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"></path>
+          </svg>
+          <span class="nav-badge hidden" id="inbox-nav-badge">0</span>
+        </span>
+        <span>Инбокс</span>
+      </button>
+      <button class="nav-item" data-tab="stats">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+        </svg>
+        <span>Итог</span>
+      </button>
+    </nav>
+  </div>
+
+  <div class="modal-backdrop hidden" id="date-modal">
+    <div class="modal-sheet">
+      <div class="modal-title">Выбери день</div>
+      <p class="modal-sub" id="date-modal-task"></p>
+      <input type="date" id="date-picker-input" class="date-input" />
+      <div class="modal-actions">
+        <button type="button" class="btn btn-dark" id="date-cancel-btn">Отмена</button>
+        <button type="button" class="btn btn-orange" id="date-confirm-btn">Поставить</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast hidden" id="toast"></div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

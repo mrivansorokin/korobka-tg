@@ -25,15 +25,6 @@ const storage = {
     localStorage.setItem(key, val);
     return Promise.resolve();
   },
-  remove(key) {
-    if (hasCloudStorage) {
-      return new Promise((resolve, reject) => {
-        tg.CloudStorage.removeItem(key, (err) => (err ? reject(err) : resolve()));
-      });
-    }
-    localStorage.removeItem(key);
-    return Promise.resolve();
-  },
 };
 
 async function loadTasksFromStore() {
@@ -71,11 +62,14 @@ async function saveTasksToStore(tasks) {
 
 const state = {
   tab: "inbox",
+  inboxView: "card", // "card" | "list"
+  statsFilter: "done_today", // "done_today" | "inbox" | "done_total" | "trash"
   tasks: [],
   user: { first_name: tg?.initDataUnsafe?.user?.first_name || "Друг" },
   pendingDateTaskId: null,
   editingTaskId: null,
   deferredIds: [],
+  priorityTaskId: null,
 };
 
 const TAB_TITLES = {
@@ -95,6 +89,8 @@ const BUCKET_LABELS = {
   date: "На дату",
   trash: "Не надо",
 };
+
+const CHECK_SVG = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>`;
 
 function haptic(type = "light") {
   try {
@@ -135,7 +131,7 @@ function showToast(msg, onUndo = null) {
 
   el.classList.remove("hidden");
   clearTimeout(showToast._timer);
-  showToast._timer = setTimeout(() => el.classList.add("hidden"), onUndo ? 3400 : 1900);
+  showToast._timer = setTimeout(() => el.classList.add("hidden"), onUndo ? 3400 : 2100);
 }
 
 function escapeHtml(str) {
@@ -207,6 +203,7 @@ async function triageTask(taskId, bucket, dueDate = null, allowUndo = true) {
   task.bucket = bucket;
   task.due_date = resolvedDue;
   state.deferredIds = state.deferredIds.filter((id) => id !== taskId);
+  if (state.priorityTaskId === taskId) state.priorityTaskId = null;
   await saveTasksToStore(state.tasks);
 
   const msg =
@@ -230,6 +227,7 @@ async function triageTask(taskId, bucket, dueDate = null, allowUndo = true) {
 
 function deferTask(taskId) {
   haptic("light");
+  if (state.priorityTaskId === taskId) state.priorityTaskId = null;
   state.deferredIds = state.deferredIds.filter((id) => id !== taskId);
   state.deferredIds.push(taskId);
   showToast("Отложено в конец коробки");
@@ -259,30 +257,36 @@ async function toggleDone(taskId) {
 
 function getOrderedInbox() {
   const raw = state.tasks.filter((t) => t.bucket === "inbox" && !t.is_done);
-  if (state.deferredIds.length === 0) return raw;
   const orderMap = new Map(state.deferredIds.map((id, idx) => [id, idx + 1]));
-  return [...raw].sort((a, b) => (orderMap.get(a.id) || 0) - (orderMap.get(b.id) || 0));
+  return [...raw].sort((a, b) => {
+    if (state.priorityTaskId === a.id) return -1;
+    if (state.priorityTaskId === b.id) return 1;
+    return (orderMap.get(a.id) || 0) - (orderMap.get(b.id) || 0);
+  });
 }
 
-function renderTaskRow(task, showSub = true) {
+function renderTaskRow(task, options = {}) {
+  const { showSub = true, actionType = "to-inbox" } = options;
   const sub =
     task.due_date ? formatDateRu(task.due_date) : BUCKET_LABELS[task.bucket] || "";
+
+  let actionBtn = "";
+  if (actionType === "pick-inbox") {
+    actionBtn = `<button class="task-row-action" data-action="pick-inbox" data-id="${task.id}">Разобрать</button>`;
+  } else if (actionType === "to-inbox" && task.bucket !== "inbox") {
+    actionBtn = `<button class="task-row-action" data-action="to-inbox" data-id="${task.id}">В коробку</button>`;
+  }
+
   return `
     <div class="task-row ${task.is_done ? "done" : ""}" data-id="${task.id}">
       <button class="task-row-check" data-action="toggle" data-id="${task.id}" aria-label="Готово">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
-          <polyline points="20 6 9 17 4 12"></polyline>
-        </svg>
+        ${CHECK_SVG}
       </button>
       <div class="task-row-body">
         <div class="task-row-title">${escapeHtml(task.title)}</div>
         ${showSub && sub ? `<div class="task-row-sub">${escapeHtml(sub)}</div>` : ""}
       </div>
-      ${
-        task.bucket !== "inbox"
-          ? `<button class="task-row-action" data-action="to-inbox" data-id="${task.id}">В коробку</button>`
-          : ""
-      }
+      ${actionBtn}
     </div>
   `;
 }
@@ -300,10 +304,34 @@ function renderInbox() {
     `;
   }
 
+  const toolbar = `
+    <div class="inbox-toolbar">
+      <div class="mode-switch">
+        <button class="mode-btn ${state.inboxView === "card" ? "active" : ""}" data-inbox-view="card">Разбор</button>
+        <button class="mode-btn ${state.inboxView === "list" ? "active" : ""}" data-inbox-view="list">Список (${inbox.length})</button>
+      </div>
+      ${
+        state.inboxView === "card" && inbox.length > 1
+          ? `<button class="skip-link" data-action="defer" data-id="${inbox[0].id}">Пропустить →</button>`
+          : ""
+      }
+    </div>
+  `;
+
+  if (state.inboxView === "list") {
+    return `
+      ${toolbar}
+      <div class="task-list">
+        ${inbox.map((t) => renderTaskRow(t, { showSub: false, actionType: "pick-inbox" })).join("")}
+      </div>
+    `;
+  }
+
   const current = inbox[0];
   const isEditing = state.editingTaskId === current.id;
 
   return `
+    ${toolbar}
     <div class="inbox-stage">
       <div class="triage-card" id="triage-card" data-id="${current.id}">
         <div class="swipe-hint" id="swipe-hint"></div>
@@ -332,7 +360,7 @@ function renderInbox() {
           <button class="btn btn-trash" data-triage="trash" data-id="${current.id}">Вообще не надо</button>
         </div>
       </div>
-      <div class="swipe-tip">Свайп: вправо — сегодня · влево — не надо · вверх — отложить</div>
+      <div class="swipe-tip">Свайп: вправо — сегодня · влево — не надо</div>
     </div>
   `;
 }
@@ -352,7 +380,7 @@ function renderHome() {
     <div class="task-list">
       ${
         today.length
-          ? today.map((t) => renderTaskRow(t, false)).join("")
+          ? today.map((t) => renderTaskRow(t, { showSub: false })).join("")
           : `<div class="empty-card" style="padding:20px;"><p class="empty-sub">На сегодня пока свободно.</p></div>`
       }
     </div>
@@ -367,7 +395,7 @@ function renderDay() {
     <div class="task-list">
       ${
         today.length
-          ? today.map((t) => renderTaskRow(t, false)).join("")
+          ? today.map((t) => renderTaskRow(t, { showSub: false })).join("")
           : `<div class="empty-card" style="padding:18px;"><p class="empty-sub">На сегодня дел нет.</p></div>`
       }
     </div>
@@ -375,7 +403,7 @@ function renderDay() {
     <div class="task-list">
       ${
         tomorrow.length
-          ? tomorrow.map((t) => renderTaskRow(t, false)).join("")
+          ? tomorrow.map((t) => renderTaskRow(t, { showSub: false })).join("")
           : `<div class="empty-card" style="padding:18px;"><p class="empty-sub">На завтра дел нет.</p></div>`
       }
     </div>
@@ -392,7 +420,7 @@ function renderWeek() {
     <div class="task-list">
       ${
         week.length
-          ? week.map((t) => renderTaskRow(t, false)).join("")
+          ? week.map((t) => renderTaskRow(t, { showSub: false })).join("")
           : `<div class="empty-card" style="padding:18px;"><p class="empty-sub">На неделю пока ничего не вынесено.</p></div>`
       }
     </div>
@@ -400,7 +428,7 @@ function renderWeek() {
     <div class="task-list">
       ${
         dated.length
-          ? dated.map((t) => renderTaskRow(t, true)).join("")
+          ? dated.map((t) => renderTaskRow(t, { showSub: true })).join("")
           : `<div class="empty-card" style="padding:18px;"><p class="empty-sub">Дел с точной датой пока нет.</p></div>`
       }
     </div>
@@ -409,28 +437,55 @@ function renderWeek() {
 
 function renderStats() {
   const s = getStats();
+  const todayPrefix = new Date().toISOString().slice(0, 10);
+
+  let listTitle = "";
+  let filtered = [];
+  if (state.statsFilter === "done_today") {
+    listTitle = "Сделано сегодня";
+    filtered = state.tasks.filter((t) => t.is_done && (t.done_at || "").startsWith(todayPrefix));
+  } else if (state.statsFilter === "done_total") {
+    listTitle = "Все выполненные дела";
+    filtered = state.tasks.filter((t) => t.is_done);
+  } else if (state.statsFilter === "inbox") {
+    listTitle = "В коробке";
+    filtered = state.tasks.filter((t) => t.bucket === "inbox" && !t.is_done);
+  } else if (state.statsFilter === "trash") {
+    listTitle = "Отмечено ненужным";
+    filtered = state.tasks.filter((t) => t.bucket === "trash");
+  }
+
   return `
     <div class="stats-grid">
-      <div class="stat-card">
+      <button class="stat-card clickable ${state.statsFilter === "done_today" ? "active" : ""}" data-stats-filter="done_today">
         <div class="stat-val accent">${s.done_today}</div>
         <div class="stat-label">Сделано сегодня</div>
-      </div>
-      <div class="stat-card">
+      </button>
+      <button class="stat-card clickable ${state.statsFilter === "done_total" ? "active" : ""}" data-stats-filter="done_total">
+        <div class="stat-val">${s.done_total}</div>
+        <div class="stat-label">Всего выполнено</div>
+      </button>
+      <button class="stat-card clickable ${state.statsFilter === "inbox" ? "active" : ""}" data-stats-filter="inbox">
         <div class="stat-val">${s.inbox_count}</div>
         <div class="stat-label">В коробке</div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-val">${s.active_count}</div>
-        <div class="stat-label">Всего активных</div>
-      </div>
-      <div class="stat-card">
+      </button>
+      <button class="stat-card clickable ${state.statsFilter === "trash" ? "active" : ""}" data-stats-filter="trash">
         <div class="stat-val">${s.trashed_count}</div>
         <div class="stat-label">Отмечено ненужным</div>
-      </div>
+      </button>
     </div>
-    <div class="empty-card" style="margin-top:14px;padding:20px;">
-      <p class="empty-sub">Всего выполнено за всё время: <strong style="color:var(--text);">${s.done_total}</strong></p>
-      <p class="empty-sub" style="margin-top:6px;font-size:12px;">Хранилище: ${hasCloudStorage ? "Telegram CloudStorage ☁️" : "Локальный браузер"}</p>
+
+    <div class="section-label" style="margin-top:18px;">${listTitle} (${filtered.length})</div>
+    <div class="task-list">
+      ${
+        filtered.length
+          ? filtered
+              .slice()
+              .reverse()
+              .map((t) => renderTaskRow(t, { showSub: true, actionType: "to-inbox" }))
+              .join("")
+          : `<div class="empty-card" style="padding:18px;"><p class="empty-sub">Здесь пока пусто.</p></div>`
+      }
     </div>
   `;
 }
@@ -445,69 +500,85 @@ function attachSwipeHandlers() {
   let startY = 0;
   let dx = 0;
   let dy = 0;
-  let dragging = false;
+  let tracking = false;
+  let lockedHorizontal = false;
 
-  card.addEventListener("pointerdown", (e) => {
-    if (e.target.closest("button, input")) return;
-    startX = e.clientX;
-    startY = e.clientY;
+  const onStart = (x, y, target) => {
+    if (target.closest("button, input")) return;
+    startX = x;
+    startY = y;
     dx = 0;
     dy = 0;
-    dragging = true;
-    card.classList.add("swiping");
-    card.setPointerCapture(e.pointerId);
-  });
+    tracking = true;
+    lockedHorizontal = false;
+  };
 
-  card.addEventListener("pointermove", (e) => {
-    if (!dragging) return;
-    dx = e.clientX - startX;
-    dy = e.clientY - startY;
-    const rot = Math.max(-10, Math.min(10, dx * 0.05));
-    card.style.transform = `translate(${dx}px, ${Math.min(0, dy) * 0.6}px) rotate(${rot}deg)`;
+  const onMove = (x, y, ev) => {
+    if (!tracking) return;
+    dx = x - startX;
+    dy = y - startY;
 
-    if (dx > 50) {
+    if (!lockedHorizontal) {
+      if (Math.abs(dy) > 14 && Math.abs(dy) > Math.abs(dx)) {
+        tracking = false;
+        return;
+      }
+      if (Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+        lockedHorizontal = true;
+        card.classList.add("swiping");
+      } else {
+        return;
+      }
+    }
+
+    if (ev && ev.cancelable) ev.preventDefault();
+    const rot = Math.max(-9, Math.min(9, dx * 0.045));
+    card.style.transform = `translate3d(${dx}px, 0, 0) rotate(${rot}deg)`;
+
+    if (dx > 40) {
       hint.textContent = "НА СЕГОДНЯ";
       hint.className = "swipe-hint right";
-      hint.style.opacity = Math.min(1, (dx - 40) / 50);
-    } else if (dx < -50) {
+      hint.style.opacity = Math.min(1, (dx - 35) / 50);
+    } else if (dx < -40) {
       hint.textContent = "НЕ НАДО";
       hint.className = "swipe-hint left";
-      hint.style.opacity = Math.min(1, (-dx - 40) / 50);
-    } else if (dy < -50) {
-      hint.textContent = "ОТЛОЖИТЬ";
-      hint.className = "swipe-hint up";
-      hint.style.opacity = Math.min(1, (-dy - 40) / 50);
+      hint.style.opacity = Math.min(1, (-dx - 35) / 50);
     } else {
       hint.style.opacity = 0;
     }
-  });
+  };
 
-  const endSwipe = () => {
-    if (!dragging) return;
-    dragging = false;
+  const onEnd = () => {
+    if (!tracking) return;
+    tracking = false;
+    const wasHorizontal = lockedHorizontal;
+    lockedHorizontal = false;
     card.classList.remove("swiping");
-    card.style.transition = "transform 0.2s ease, opacity 0.2s ease";
+    if (!wasHorizontal) return;
 
-    if (dx > 90) {
-      card.style.transform = "translate(280px, 0) rotate(12deg)";
+    card.style.transition = "transform 0.2s ease, opacity 0.2s ease";
+    if (dx > 88) {
+      card.style.transform = "translate3d(290px, 0, 0) rotate(11deg)";
       card.style.opacity = "0";
-      setTimeout(() => triageTask(taskId, "today"), 140);
-    } else if (dx < -90) {
-      card.style.transform = "translate(-280px, 0) rotate(-12deg)";
+      setTimeout(() => triageTask(taskId, "today"), 150);
+    } else if (dx < -88) {
+      card.style.transform = "translate3d(-290px, 0, 0) rotate(-11deg)";
       card.style.opacity = "0";
-      setTimeout(() => triageTask(taskId, "trash"), 140);
-    } else if (dy < -90) {
-      card.style.transform = "translate(0, -180px)";
-      card.style.opacity = "0";
-      setTimeout(() => deferTask(taskId), 140);
+      setTimeout(() => triageTask(taskId, "trash"), 150);
     } else {
       card.style.transform = "";
       hint.style.opacity = 0;
     }
   };
 
-  card.addEventListener("pointerup", endSwipe);
-  card.addEventListener("pointercancel", endSwipe);
+  card.addEventListener("touchstart", (e) => {
+    if (e.touches.length === 1) onStart(e.touches[0].clientX, e.touches[0].clientY, e.target);
+  }, { passive: true });
+  card.addEventListener("touchmove", (e) => {
+    if (e.touches.length === 1) onMove(e.touches[0].clientX, e.touches[0].clientY, e);
+  }, { passive: false });
+  card.addEventListener("touchend", onEnd);
+  card.addEventListener("touchcancel", onEnd);
 }
 
 function render() {
@@ -529,7 +600,7 @@ function render() {
   const main = document.getElementById("main-content");
   if (state.tab === "inbox") {
     main.innerHTML = renderInbox();
-    attachSwipeHandlers();
+    if (state.inboxView === "card") attachSwipeHandlers();
     if (state.editingTaskId) {
       const inp = document.getElementById("edit-title-input");
       if (inp) {
@@ -553,7 +624,85 @@ function render() {
   else if (state.tab === "stats") main.innerHTML = renderStats();
 }
 
+// Voice Input (Web Speech API + graceful fallback)
+const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+let recognition = null;
+let isRecording = false;
+
+document.getElementById("mic-btn").addEventListener("click", () => {
+  const input = document.getElementById("capture-input");
+  const micBtn = document.getElementById("mic-btn");
+
+  if (!SpeechRec) {
+    input.focus();
+    showToast("Нажми микрофон на клавиатуре для диктовки");
+    return;
+  }
+
+  if (isRecording && recognition) {
+    recognition.stop();
+    return;
+  }
+
+  recognition = new SpeechRec();
+  recognition.lang = "ru-RU";
+  recognition.interimResults = true;
+  recognition.continuous = false;
+
+  const baseText = input.value ? input.value.trim() + " " : "";
+
+  recognition.onstart = () => {
+    isRecording = true;
+    micBtn.classList.add("recording");
+    haptic("light");
+  };
+
+  recognition.onresult = (event) => {
+    let transcript = "";
+    for (let i = 0; i < event.results.length; i++) {
+      transcript += event.results[i][0].transcript;
+    }
+    input.value = baseText + transcript;
+  };
+
+  recognition.onerror = () => {
+    isRecording = false;
+    micBtn.classList.remove("recording");
+    input.focus();
+    showToast("Нажми микрофон на клавиатуре");
+  };
+
+  recognition.onend = () => {
+    isRecording = false;
+    micBtn.classList.remove("recording");
+    input.focus();
+  };
+
+  try {
+    recognition.start();
+  } catch (_) {
+    isRecording = false;
+    micBtn.classList.remove("recording");
+  }
+});
+
 document.getElementById("main-content").addEventListener("click", (e) => {
+  const viewBtn = e.target.closest("[data-inbox-view]");
+  if (viewBtn) {
+    haptic("light");
+    state.inboxView = viewBtn.dataset.inboxView;
+    render();
+    return;
+  }
+
+  const statsBtn = e.target.closest("[data-stats-filter]");
+  if (statsBtn) {
+    haptic("light");
+    state.statsFilter = statsBtn.dataset.statsFilter;
+    render();
+    return;
+  }
+
   const triageBtn = e.target.closest("[data-triage]");
   if (triageBtn) {
     const id = Number(triageBtn.dataset.id);
@@ -574,9 +723,16 @@ document.getElementById("main-content").addEventListener("click", (e) => {
   const actionBtn = e.target.closest("[data-action]");
   if (actionBtn) {
     const id = Number(actionBtn.dataset.id);
-    if (actionBtn.dataset.action === "toggle") toggleDone(id);
-    if (actionBtn.dataset.action === "to-inbox") triageTask(id, "inbox");
-    if (actionBtn.dataset.action === "edit-title") {
+    const act = actionBtn.dataset.action;
+    if (act === "toggle") toggleDone(id);
+    if (act === "to-inbox") triageTask(id, "inbox");
+    if (act === "defer") deferTask(id);
+    if (act === "pick-inbox") {
+      state.priorityTaskId = id;
+      state.inboxView = "card";
+      render();
+    }
+    if (act === "edit-title") {
       state.editingTaskId = id;
       render();
     }
@@ -585,6 +741,7 @@ document.getElementById("main-content").addEventListener("click", (e) => {
 
   if (e.target.closest("#go-inbox-btn")) {
     state.tab = "inbox";
+    state.inboxView = "card";
     render();
   }
 });

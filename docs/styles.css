@@ -1476,65 +1476,6 @@ html, body {
   }
 }
 
-/* Media / Video Anti-Junk Preview */
-.media-preview {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-bottom: 16px;
-}
-
-.media-thumb-wrap {
-  position: relative;
-  height: 124px;
-  border-radius: 14px;
-  overflow: hidden;
-  background: var(--surface-2);
-  cursor: pointer;
-}
-
-.media-thumb {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-}
-
-.media-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 7px 10px;
-}
-
-.media-tag {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text);
-}
-
-.media-open-btn {
-  border: none;
-  background: var(--surface);
-  color: var(--accent);
-  font-family: inherit;
-  font-size: 12px;
-  font-weight: 700;
-  padding: 5px 10px;
-  border-radius: 999px;
-  cursor: pointer;
-}
-
-.expiry-pill {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--accent);
-}
-
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

@@ -869,6 +869,7 @@ html, body {
   top: 18px;
   left: 50%;
   transform: translateX(-50%);
+  max-width: calc(100vw - 24px);
   background: var(--surface-2);
   color: var(--text);
   border: 1px solid var(--border);
@@ -885,6 +886,30 @@ html, body {
   animation: toastSlide 0.22s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+.toast.toast-congrats {
+  white-space: normal;
+  border-radius: 20px;
+  border-color: rgba(34, 197, 94, 0.42);
+  padding: 10px 14px;
+}
+
+.toast-congrats-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: rgba(34, 197, 94, 0.18);
+  color: #22c55e;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  animation: congratsPop 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.toast-text {
+  line-height: 1.3;
+}
+
 .toast-undo {
   background: transparent;
   border: none;
@@ -894,6 +919,14 @@ html, body {
   font-weight: 700;
   cursor: pointer;
   padding: 0;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+@keyframes congratsPop {
+  0% { transform: scale(0.5); opacity: 0; }
+  70% { transform: scale(1.12); }
+  100% { transform: scale(1); opacity: 1; }
 }
 
 .toast.hidden {
@@ -1278,6 +1311,30 @@ html, body {
   color: var(--text);
 }
 
+.reward-congrats-badge {
+  width: 54px;
+  height: 54px;
+  margin: 2px auto 12px;
+  border-radius: 50%;
+  background: rgba(34, 197, 94, 0.16);
+  border: 1.5px solid rgba(34, 197, 94, 0.42);
+  color: #22c55e;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  animation: congratsPop 0.38s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.reward-congrats-title {
+  text-align: center;
+  font-size: 17px;
+  line-height: 1.3;
+}
+
+#reward-modal .modal-sub {
+  text-align: center;
+}
+
 .reward-celebrate-box {
   background: rgba(234, 88, 37, 0.12);
   border: 1.5px solid rgba(234, 88, 37, 0.45);
@@ -1596,7 +1653,7 @@ html, body {
   background: var(--prio-bg);
 }
 
-/* Swipe-Left-to-Delete */
+/* Bidirectional Swipe: Left-to-Delete / Right-to-Complete */
 .swipe-wrap {
   position: relative;
   border-radius: 16px;
@@ -1605,6 +1662,23 @@ html, body {
 
 .swipe-wrap.timeline-wrap {
   border-radius: 18px;
+}
+
+.swipe-done-bg {
+  position: absolute;
+  inset: 0;
+  background: #16a34a;
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  padding-left: 18px;
+  font-size: 12.5px;
+  font-weight: 700;
+  gap: 7px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
 }
 
 .swipe-delete-bg {
@@ -1624,8 +1698,12 @@ html, body {
   transition: opacity 0.12s ease;
 }
 
-.swipe-wrap.swiping-active .swipe-delete-bg,
+.swipe-wrap.swiping-left .swipe-delete-bg,
 .swipe-wrap.swipe-open .swipe-delete-bg {
+  opacity: 1;
+}
+
+.swipe-wrap.swiping-right .swipe-done-bg {
   opacity: 1;
 }
 
@@ -1647,6 +1725,23 @@ html, body {
   padding: 6px 12px;
   border-radius: 999px;
   background: #e53935;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 6;
+  transition: opacity 0.1s ease;
+}
+
+.card-done-pill {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: #16a34a;
   color: #fff;
   font-size: 11px;
   font-weight: 700;

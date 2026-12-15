@@ -39,6 +39,7 @@ html, body {
   color: var(--text);
   font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
   transition: background 0.2s ease, color 0.2s ease;
+  overscroll-behavior-y: none;
 }
 
 .app-shell {
@@ -98,6 +99,8 @@ html, body {
   flex-direction: column;
   padding-bottom: 12px;
   scrollbar-width: none;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
 }
 .main-content::-webkit-scrollbar {
   display: none;
@@ -169,10 +172,16 @@ html, body {
   border-radius: 26px;
   padding: 24px 20px 20px;
   box-shadow: var(--shadow);
-  animation: cardIn 0.22s ease-out;
-  touch-action: pan-y;
   user-select: none;
-  will-change: transform;
+  will-change: transform, opacity;
+}
+
+.triage-card.card-enter {
+  animation: cardIn 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.step-anim {
+  animation: stepFade 0.18s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .triage-card.swiping {
@@ -235,6 +244,32 @@ html, body {
 @keyframes cardIn {
   from { opacity: 0; transform: translateY(10px) scale(0.985); }
   to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes stepFade {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes fadeBackdrop {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes sheetSpring {
+  from { opacity: 0; transform: translateY(18px) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes toastSlide {
+  from { opacity: 0; transform: translate(-50%, -10px) scale(0.96); }
+  to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+}
+
+@keyframes checkPop {
+  0% { transform: scale(0.8); }
+  60% { transform: scale(1.16); }
+  100% { transform: scale(1); }
 }
 
 .triage-badge {
@@ -324,6 +359,7 @@ html, body {
   background: var(--accent);
   border-color: var(--accent);
   color: #fff;
+  animation: checkPop 0.22s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .triage-grid {
@@ -458,6 +494,7 @@ html, body {
   background: var(--accent);
   border-color: var(--accent);
   color: #fff;
+  animation: checkPop 0.22s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .task-row-body {
@@ -573,7 +610,7 @@ html, body {
   color: var(--text);
   padding: 0 46px 0 18px;
   font-family: inherit;
-  font-size: 15px;
+  font-size: 16px;
   outline: none;
 }
 
@@ -732,6 +769,9 @@ html, body {
   place-items: center;
   padding: 20px;
   z-index: 50;
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  animation: fadeBackdrop 0.18s ease-out;
 }
 
 .modal-backdrop.hidden {
@@ -746,6 +786,7 @@ html, body {
   border-radius: 24px;
   padding: 22px 20px;
   box-shadow: var(--shadow);
+  animation: sheetSpring 0.26s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .modal-title {
@@ -769,7 +810,7 @@ html, body {
   color: var(--text);
   padding: 0 14px;
   font-family: inherit;
-  font-size: 15px;
+  font-size: 16px;
   margin-bottom: 16px;
 }
 
@@ -798,6 +839,7 @@ html, body {
   align-items: center;
   gap: 10px;
   white-space: nowrap;
+  animation: toastSlide 0.22s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .toast-undo {
@@ -1158,4 +1200,41 @@ html, body {
   font-size: 18px;
   font-weight: 800;
   color: var(--text);
+}
+
+.stats-extra-pill {
+  width: 100%;
+  margin-top: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 13px 16px;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, transform 0.1s ease;
+}
+
+.stats-extra-pill strong {
+  color: var(--text);
+}
+
+.stats-extra-pill.active {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.stats-extra-pill:active {
+  transform: scale(0.99);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

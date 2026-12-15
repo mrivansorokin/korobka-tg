@@ -210,7 +210,8 @@ const state = {
   triageStep: 1, // 1 = 4 categories, 2 = only-me horizon
   lastCardId: null,
   animateCardEntry: true,
-  statsFilter: "done_today", // "done_today" | "done_total" | "delegated" | "inbox" | "trash"
+  statsFilter: null, // null | "done_today" | "done_total" | "delegated" | "inbox" | "trash"
+  openDrawers: {},
   tasks: [],
   user: { first_name: tg?.initDataUnsafe?.user?.first_name || "Друг" },
   aiKey: localStorage.getItem("korobka_ai_key_local") || "",
@@ -219,10 +220,10 @@ const state = {
   deferredIds: [],
   priorityTaskId: null,
   completingId: null,
-  priorityAlertDismissed: false,
   wakeHighlight: false,
   contextTaskId: null,
   renameTaskId: null,
+  detailDraft: { taskId: null, bucket: "today", duration: 60, reward: "", is_priority: false, rewardOpen: false },
   scheduleDraft: { taskId: null, duration: 60, reward: PLEASANT_REWARDS[0], is_priority: false },
   delegateTaskId: null,
   calendarTaskId: null,
@@ -545,9 +546,6 @@ function togglePriority(taskId) {
   const task = state.tasks.find((t) => t.id === taskId);
   if (!task) return;
   task.is_priority = !task.is_priority;
-  if (task.is_priority) {
-    state.priorityAlertDismissed = false;
-  }
   state.animateCardEntry = false;
   haptic("medium");
   render();
@@ -573,56 +571,6 @@ function deleteOrTrashTask(taskId) {
     render();
     persistTasks();
   });
-}
-
-function syncPriorityAlert(playWake = false) {
-  const prioTasks = state.tasks.filter(
-    (t) => t.is_priority && !t.is_done && t.bucket !== "trash"
-  );
-  const alertEl = document.getElementById("priority-alert");
-  if (!alertEl) return;
-
-  if (prioTasks.length === 0 || state.priorityAlertDismissed) {
-    alertEl.classList.add("hidden");
-    return;
-  }
-
-  const first = prioTasks[0];
-  const extra = prioTasks.length > 1 ? ` (+${prioTasks.length - 1})` : "";
-  document.getElementById("priority-alert-text").textContent =
-    `🔥 Важно (${prioTasks.length}): ${first.title}${extra}`;
-  alertEl.classList.remove("hidden");
-
-  if (playWake) {
-    try {
-      tg?.HapticFeedback?.notificationOccurred?.("warning");
-    } catch (_) {}
-  }
-}
-
-function triggerPriorityWake() {
-  state.wakeHighlight = true;
-  const prioTasks = state.tasks.filter(
-    (t) => t.is_priority && !t.is_done && t.bucket !== "trash"
-  );
-  if (prioTasks.length > 0) {
-    const first = prioTasks[0];
-    if (first.bucket === "today" || first.bucket === "soon" || first.bucket === "delegated") {
-      state.tab = "day";
-    } else if (first.bucket === "inbox") {
-      state.tab = "inbox";
-      state.inboxView = "list";
-    } else {
-      state.tab = "home";
-    }
-  }
-  render();
-  setTimeout(() => {
-    state.wakeHighlight = false;
-    document.querySelectorAll(".priority-wake-shake").forEach((el) => {
-      el.classList.remove("priority-wake-shake");
-    });
-  }, 650);
 }
 
 function spawnConfetti() {
@@ -657,7 +605,7 @@ function toggleDone(taskId, fromInboxCard = false) {
   const task = state.tasks.find((t) => t.id === taskId);
   if (!task) return;
 
-  if (fromInboxCard && !task.is_done) {
+  if (!task.is_done) {
     state.completingId = taskId;
     state.animateCardEntry = false;
     render();
@@ -665,32 +613,31 @@ function toggleDone(taskId, fromInboxCard = false) {
       state.completingId = null;
       task.is_done = true;
       task.done_at = `${getLocalIsoDate(0)}T${new Date().toTimeString().slice(0, 8)}`;
-      state.animateCardEntry = true;
+      if (fromInboxCard) state.animateCardEntry = true;
       render();
       persistTasks();
-      showToast("Выполнено", () => {
-        task.is_done = false;
-        task.done_at = null;
-        state.animateCardEntry = true;
-        render();
-        persistTasks();
-      });
-    }, 280);
+      if (task.bucket === "today") {
+        try {
+          tg?.HapticFeedback?.notificationOccurred?.("success");
+        } catch (_) {}
+        openRewardModal(task);
+      } else {
+        showToast("Выполнено", () => {
+          task.is_done = false;
+          task.done_at = null;
+          state.animateCardEntry = true;
+          render();
+          persistTasks();
+        });
+      }
+    }, 320);
     return;
   }
 
-  const wasDone = task.is_done;
-  task.is_done = !task.is_done;
-  task.done_at = task.is_done ? `${getLocalIsoDate(0)}T${new Date().toTimeString().slice(0, 8)}` : null;
+  task.is_done = false;
+  task.done_at = null;
   render();
   persistTasks();
-
-  if (!wasDone && task.is_done && task.bucket === "today") {
-    try {
-      tg?.HapticFeedback?.notificationOccurred?.("success");
-    } catch (_) {}
-    openRewardModal(task);
-  }
 }
 
 function openHomeScreenModal() {
@@ -1010,43 +957,21 @@ function getOrderedInbox() {
 }
 
 function renderTaskRow(task, options = {}) {
-  const { showSub = true, actionType = "to-inbox", customSub = null } = options;
-  const sub =
-    customSub !== null
-      ? customSub
-      : task.due_date
-        ? formatDateRu(task.due_date)
-        : BUCKET_LABELS[task.bucket] || "";
-
-  let actionsHtml = "";
-  if (actionType === "pick-inbox") {
-    actionsHtml = `<button class="task-row-action" data-action="pick-inbox" data-id="${task.id}">Разобрать</button>`;
-  } else if (actionType === "soon") {
-    actionsHtml = `
-      <button class="task-row-action" data-step="schedule-today" data-id="${task.id}">На сегодня</button>
-      <button class="icon-action-btn" data-action="open-cal" data-id="${task.id}" title="В календарь">${ICONS.calendar}</button>
-    `;
-  } else if (actionType === "week") {
-    actionsHtml = `
-      <button class="task-row-action" data-step="schedule-today" data-id="${task.id}">На сегодня</button>
-      <button class="icon-action-btn" data-action="to-inbox" data-id="${task.id}" title="Вернуть в коробку">${ICONS.inboxBack}</button>
-    `;
-  } else if (actionType === "postponed") {
-    actionsHtml = `
-      <button class="task-row-action" data-step="schedule-today" data-id="${task.id}">На сегодня</button>
-      <button class="task-row-action" data-triage="long_term" data-id="${task.id}">Вычеркнуть</button>
-    `;
-  } else if (actionType === "delegated") {
-    actionsHtml = `
-      <button class="icon-action-btn" data-action="share-delegated" data-id="${task.id}" title="Напомнить в ТГ">${ICONS.share}</button>
-      <button class="icon-action-btn" data-action="to-inbox" data-id="${task.id}" title="В коробку">${ICONS.inboxBack}</button>
-    `;
-  } else if (actionType === "to-inbox" && task.bucket !== "inbox") {
-    actionsHtml = `<button class="task-row-action" data-action="to-inbox" data-id="${task.id}">В коробку</button>`;
-  }
-
-  const isPrio = task.is_priority && !task.is_done && task.bucket !== "trash";
+  const { sub = null, pill = null } = options;
+  const visuallyDone = task.is_done || state.completingId === task.id;
+  const isPrio = task.is_priority && !visuallyDone && task.bucket !== "trash";
   const wakeCls = isPrio && state.wakeHighlight ? "priority-wake-shake" : "";
+
+  let rightHtml = "";
+  if (pill === "to-day") {
+    rightHtml = `<button class="task-quick-pill" data-action="quick-today" data-id="${task.id}">В день</button>`;
+  } else if (pill === "pick-inbox") {
+    rightHtml = `<button class="task-quick-pill" data-action="pick-inbox" data-id="${task.id}">Разобрать</button>`;
+  } else if (pill === "restore") {
+    rightHtml = `<button class="task-quick-pill" data-action="to-inbox" data-id="${task.id}">В коробку</button>`;
+  } else if (task.start_time && !visuallyDone) {
+    rightHtml = `<span class="task-time-quiet" data-action="open-detail" data-id="${task.id}">${task.start_time}</span>`;
+  }
 
   return `
     <div class="swipe-wrap" data-swipe-id="${task.id}">
@@ -1054,19 +979,33 @@ function renderTaskRow(task, options = {}) {
         ${ICONS.trash}
         <span>Удалить</span>
       </div>
-      <div class="task-row swipe-surface ${task.is_done ? "done" : ""} ${isPrio ? "priority" : ""} ${wakeCls}" data-id="${task.id}">
+      <div class="task-row swipe-surface ${visuallyDone ? "done" : ""} ${isPrio ? "priority" : ""} ${wakeCls}" data-id="${task.id}">
         <button class="task-row-check" data-action="toggle" data-id="${task.id}" aria-label="Готово">
           ${CHECK_SVG}
         </button>
-        <div class="task-row-body">
+        <div class="task-row-body" data-action="open-detail" data-id="${task.id}">
           <div class="task-row-title">${isPrio ? '<span class="priority-beacon" style="display:inline-block;margin-right:6px;vertical-align:middle;"></span>' : ""}${escapeHtml(task.title)}</div>
-          ${showSub && sub ? `<div class="task-row-sub">${escapeHtml(sub)}</div>` : ""}
+          ${sub ? `<div class="task-row-sub">${escapeHtml(sub)}</div>` : ""}
         </div>
-        <div class="task-row-actions">
-          ${actionsHtml}
-          <button class="icon-action-btn" data-action="open-ctx" data-id="${task.id}" title="Действия">${ICONS.more}</button>
-        </div>
+        ${rightHtml}
       </div>
+    </div>
+  `;
+}
+
+function renderDrawer(key, label, count, innerHtml) {
+  if (!count) return "";
+  const isOpen = Boolean(state.openDrawers[key]);
+  return `
+    <div class="drawer-section">
+      <button type="button" class="drawer-toggle ${isOpen ? "open" : ""}" data-drawer="${key}">
+        <span class="drawer-toggle-left">
+          <span class="drawer-chevron">▸</span>
+          <span>${escapeHtml(label)}</span>
+        </span>
+        <span class="drawer-count">${count}</span>
+      </button>
+      ${isOpen ? `<div class="drawer-body">${innerHtml}</div>` : ""}
     </div>
   `;
 }
@@ -1121,7 +1060,7 @@ function renderInbox() {
     return `
       ${toolbar}
       <div class="task-list">
-        ${inbox.map((t) => renderTaskRow(t, { showSub: false, actionType: "pick-inbox" })).join("")}
+        ${inbox.map((t) => renderTaskRow(t, { pill: "pick-inbox" })).join("")}
       </div>
     `;
   }
@@ -1133,32 +1072,31 @@ function renderInbox() {
     state.triageStep === 2
       ? `
         <div class="triage-step-head">
-          <div class="triage-meta"><span class="num">02</span>ТОЛЬКО Я · КОГДА ДЕЛАЕМ?</div>
           <button class="back-step-btn" data-step="back">← Назад</button>
         </div>
       `
-      : `<div class="triage-meta"><span class="num">01</span>КАТЕГОРИЯ ДЕЛА</div>`;
+      : `<div class="triage-meta"><span class="num">01</span></div>`;
 
   const stepButtons =
     state.triageStep === 1
       ? `
         <div class="triage-stack">
-          <button class="btn btn-orange full-width" data-step="only-me">Важно · могу сделать только я</button>
-          <button class="btn btn-cream full-width" data-step="delegate" data-id="${current.id}">Важно · сделает кто-то другой</button>
+          <button class="btn btn-orange full-width" data-step="only-me">Важно · делаю я</button>
+          <button class="btn btn-cream full-width" data-step="delegate" data-id="${current.id}">Поручить</button>
           <div class="triage-row-2">
-            <button class="btn btn-dark" data-triage="postponed" data-id="${current.id}">Можно перенести</button>
+            <button class="btn btn-dark" data-triage="postponed" data-id="${current.id}">Перенести</button>
             <button class="btn btn-dark" data-triage="not_important" data-id="${current.id}">Не важно</button>
           </div>
         </div>
       `
       : `
         <div class="triage-stack">
-          <button class="btn btn-orange full-width" data-step="schedule-today" data-id="${current.id}">Сделать сегодня</button>
+          <button class="btn btn-orange full-width" data-triage="today-fast" data-id="${current.id}">Сегодня</button>
           <div class="triage-row-2">
             <button class="btn btn-dark" data-triage="soon" data-id="${current.id}">В 2–3 дня</button>
-            <button class="btn btn-dark" data-triage="week" data-id="${current.id}">На этой неделе</button>
+            <button class="btn btn-dark" data-triage="week" data-id="${current.id}">На неделю</button>
           </div>
-          <button class="btn btn-trash full-width" data-triage="long_term" data-id="${current.id}">Недели или месяцы — вычеркнуть</button>
+          <button class="btn btn-trash full-width" data-triage="long_term" data-id="${current.id}">Долгий срок — убрать</button>
         </div>
       `;
 
@@ -1203,167 +1141,45 @@ function renderHome() {
   const pinnedAll = state.tasks.filter(
     (t) => t.is_priority && !t.is_done && t.bucket !== "trash"
   );
-  const today = sortActiveFirst(state.tasks.filter((t) => t.bucket === "today" && !t.is_priority)).sort((a, b) => {
-    if (a.is_done !== b.is_done) return Number(a.is_done) - Number(b.is_done);
-    return (a.start_time || "99:99").localeCompare(b.start_time || "99:99");
-  });
-  const activeTodayCount = state.tasks.filter((t) => t.bucket === "today" && !t.is_done).length;
+  const regularToday = state.tasks
+    .filter((t) => t.bucket === "today" && !t.is_done && !t.is_priority)
+    .sort((a, b) => (a.start_time || "99:99").localeCompare(b.start_time || "99:99"));
+  const doneToday = state.tasks.filter((t) => t.bucket === "today" && t.is_done);
   const stats = getStats();
-  const hideHs = localStorage.getItem("korobka_hide_hs") === "1";
+
+  const heroHtml = stats.inbox_count > 0
+    ? `
+      <div class="home-hero">
+        <div>
+          <div style="font-size:20px;font-weight:800;">Коробка · ${stats.inbox_count}</div>
+        </div>
+        <button class="btn btn-orange btn-xs" id="go-inbox-btn">Разобрать</button>
+      </div>
+    `
+    : "";
 
   const pinnedHtml = pinnedAll.length
-    ? `
-      <div class="priority-section-box">
-        <div class="priority-section-head">
-          <span class="priority-beacon"></span>
-          <span>Приоритет · закреплено (${pinnedAll.length})</span>
-        </div>
-        <div class="task-list">
-          ${pinnedAll
-            .map((t) =>
-              renderTaskRow(t, {
-                showSub: true,
-                customSub: [
-                  BUCKET_LABELS[t.bucket] || "",
-                  t.start_time ? `${t.start_time}–${addMinutesToTime(t.start_time, t.duration_min || 60)}` : "",
-                ]
-                  .filter(Boolean)
-                  .join(" · "),
-              })
-            )
-            .join("")}
-        </div>
-      </div>
-    `
+    ? `<div class="pinned-stack">${pinnedAll.map((t) => renderTaskRow(t)).join("")}</div>`
     : "";
 
-  const nextScheduled = state.tasks
-    .filter((t) => t.bucket === "today" && !t.is_done && t.start_time)
-    .sort((a, b) => a.start_time.localeCompare(b.start_time))[0];
-  const nextHtml = nextScheduled
-    ? `
-      <div class="mindful-note" style="margin-top:0;">
-        <strong>Ближайший интервал:</strong> ${nextScheduled.start_time} – ${addMinutesToTime(nextScheduled.start_time, nextScheduled.duration_min || 60)} · ${escapeHtml(nextScheduled.title)}
-        ${nextScheduled.reward ? `<br/>После: ${escapeHtml(nextScheduled.reward)}` : ""}
-      </div>
-    `
-    : "";
+  const regularHtml = regularToday.length
+    ? `<div class="task-list">${regularToday.map((t) => renderTaskRow(t)).join("")}</div>`
+    : pinnedAll.length
+      ? ""
+      : `<div class="empty-card" style="padding:22px;"><p class="empty-sub">На сегодня чисто.</p></div>`;
+
+  const doneDrawer = renderDrawer(
+    "home_done",
+    "Выполнено сегодня",
+    doneToday.length,
+    `<div class="task-list">${doneToday.map((t) => renderTaskRow(t)).join("")}</div>`
+  );
 
   return `
-    <div class="home-hero">
-      <div>
-        <div class="triage-meta" style="margin-bottom:4px;padding-right:0;">В КОРОБКЕ</div>
-        <div style="font-size:22px;font-weight:800;">${stats.inbox_count} дел ждут разбора</div>
-      </div>
-      <div class="home-actions">
-        <button class="btn btn-orange" id="go-inbox-btn">Разобрать</button>
-      </div>
-    </div>
-    ${
-      hideHs
-        ? ""
-        : `
-      <div class="shortcut-banner">
-        <span>Вынести «Коробку» на экран iPhone</span>
-        <div class="shortcut-banner-actions">
-          <button class="btn btn-dark" id="home-screen-btn">На экран</button>
-          <button class="shortcut-dismiss" id="dismiss-hs-btn" aria-label="Скрыть">×</button>
-        </div>
-      </div>
-    `
-    }
+    ${heroHtml}
     ${pinnedHtml}
-    ${nextHtml}
-    <div class="section-label">На сегодня (${activeTodayCount})${stats.delegated_count ? ` · Поручено: ${stats.delegated_count}` : ""}</div>
-    <div class="task-list">
-      ${
-        today.length
-          ? today
-              .map((t) =>
-                renderTaskRow(t, {
-                  showSub: Boolean(t.start_time || t.reward),
-                  customSub: [
-                    t.start_time ? `${t.start_time}–${addMinutesToTime(t.start_time, t.duration_min || 60)}` : "",
-                    t.reward || "",
-                  ]
-                    .filter(Boolean)
-                    .join(" · "),
-                })
-              )
-              .join("")
-          : pinnedAll.some((t) => t.bucket === "today")
-            ? `<div class="empty-card" style="padding:16px;"><p class="empty-sub">Остальные дела на сегодня — выше в приоритете.</p></div>`
-            : `<div class="empty-card" style="padding:20px;"><p class="empty-sub">На сегодня пока свободно.</p></div>`
-      }
-    </div>
-  `;
-}
-
-function renderTimelineCard(task) {
-  const intervalLabel = task.start_time
-    ? `${task.start_time} – ${addMinutesToTime(task.start_time, task.duration_min || 60)}`
-    : "+ Время";
-  const rewardLabel = task.reward || "Выбрать поощрение";
-  const isPrio = task.is_priority && !task.is_done;
-  const wakeCls = isPrio && state.wakeHighlight ? "priority-wake-shake" : "";
-
-  return `
-    <div class="swipe-wrap timeline-wrap" data-swipe-id="${task.id}">
-      <div class="swipe-delete-bg" data-action="swipe-delete" data-id="${task.id}">
-        ${ICONS.trash}
-        <span>Удалить</span>
-      </div>
-      <div class="timeline-card swipe-surface ${task.is_done ? "done" : ""} ${isPrio ? "priority" : ""} ${wakeCls}" data-id="${task.id}">
-        <div class="timeline-top">
-          <button class="time-pill ${task.start_time ? "" : "empty"}" data-action="edit-schedule" data-id="${task.id}">
-            ${intervalLabel}
-          </button>
-          <div class="timeline-actions">
-            <button class="icon-action-btn ${isPrio ? "prio-on" : ""}" data-action="toggle-prio" data-id="${task.id}" title="Приоритет">${ICONS.flame}</button>
-            ${
-              !task.is_done
-                ? `<button class="icon-action-btn" data-action="start-focus" data-id="${task.id}" title="Запустить таймер">${ICONS.play}</button>`
-                : ""
-            }
-            <button class="icon-action-btn" data-action="open-cal" data-id="${task.id}" title="В календарь">${ICONS.calendar}</button>
-            <button class="icon-action-btn" data-action="open-ctx" data-id="${task.id}" title="Действия">${ICONS.more}</button>
-          </div>
-        </div>
-        <div class="timeline-main">
-          <button class="task-row-check" data-action="toggle" data-id="${task.id}" aria-label="Готово">
-            ${CHECK_SVG}
-          </button>
-          <div class="task-row-body">
-            <div class="task-row-title">${isPrio ? '<span class="priority-beacon" style="display:inline-block;margin-right:6px;vertical-align:middle;"></span>' : ""}${escapeHtml(task.title)}</div>
-          </div>
-        </div>
-        <div class="timeline-foot">
-          <button class="reward-pill" data-action="edit-schedule" data-id="${task.id}">
-            🎁 ${escapeHtml(rewardLabel)}
-          </button>
-        </div>
-      </div>
-    </div>
-  `;
-}
-
-function renderBreakCard(task, index) {
-  const startBreak = task.start_time
-    ? addMinutesToTime(task.start_time, task.duration_min || 60)
-    : null;
-  const endBreak = startBreak ? addMinutesToTime(startBreak, 20) : null;
-  const breakWindow = startBreak ? `${startBreak} – ${endBreak} · Пауза 20 мин` : "Приятный перерыв · 20 мин";
-  const activity = task.reward || PLEASANT_REWARDS[index % PLEASANT_REWARDS.length];
-
-  return `
-    <div class="break-card">
-      <div class="break-card-info">
-        <div class="break-card-time">${breakWindow}</div>
-        <div class="break-card-activity">${escapeHtml(activity)}</div>
-        <div class="break-card-sub">📵 Без соцсетей и новостей — разгружаем мозги</div>
-      </div>
-      <button class="break-cycle-btn" data-action="cycle-reward" data-id="${task.id}" title="Сменить приятное дело">${ICONS.refresh}</button>
-    </div>
+    ${regularHtml}
+    ${doneDrawer}
   `;
 }
 
@@ -1371,150 +1187,109 @@ function renderDay() {
   const todayAll = state.tasks.filter((t) => t.bucket === "today");
   const activeToday = todayAll
     .filter((t) => !t.is_done)
-    .sort((a, b) => {
-      if (a.is_priority !== b.is_priority) return Number(b.is_priority) - Number(a.is_priority);
-      return (a.start_time || "99:99").localeCompare(b.start_time || "99:99");
-    });
+    .sort((a, b) => (a.start_time || "99:99").localeCompare(b.start_time || "99:99"));
   const prioToday = activeToday.filter((t) => t.is_priority);
   const regularToday = activeToday.filter((t) => !t.is_priority);
   const doneToday = todayAll.filter((t) => t.is_done);
 
-  const soon = sortActiveFirst(
-    state.tasks.filter((t) => t.bucket === "soon" || t.bucket === "tomorrow")
+  const soonActive = state.tasks.filter(
+    (t) => (t.bucket === "soon" || t.bucket === "tomorrow") && !t.is_done
   );
-  const delegated = sortActiveFirst(state.tasks.filter((t) => t.bucket === "delegated"));
+  const delegatedActive = state.tasks.filter(
+    (t) => t.bucket === "delegated" && !t.is_done
+  );
 
-  const buildTimelineList = (items) => {
-    const parts = [];
-    items.forEach((t, idx) => {
-      parts.push(renderTimelineCard(t));
-      if (idx < items.length - 1) {
-        parts.push(renderBreakCard(t, idx));
-      }
-    });
-    return parts.join("");
-  };
-
-  const prioBlock = prioToday.length
-    ? `
-      <div class="priority-section-box">
-        <div class="priority-section-head">
-          <span class="priority-beacon"></span>
-          <span>Приоритет · сделать первыми (${prioToday.length})</span>
-        </div>
-        <div class="timeline-list">
-          ${buildTimelineList(prioToday)}
-        </div>
-      </div>
-    `
+  const pinnedHtml = prioToday.length
+    ? `<div class="pinned-stack">${prioToday.map((t) => renderTaskRow(t)).join("")}</div>`
     : "";
 
-  const regularParts = [];
-  regularToday.forEach((t, idx) => {
-    regularParts.push(renderTimelineCard(t));
-    if (idx < regularToday.length - 1) {
-      regularParts.push(renderBreakCard(t, idx));
-    }
-  });
-  doneToday.forEach((t) => regularParts.push(renderTimelineCard(t)));
+  const regularHtml = regularToday.length
+    ? `<div class="task-list">${regularToday.map((t) => renderTaskRow(t)).join("")}</div>`
+    : prioToday.length
+      ? ""
+      : `<div class="empty-card" style="padding:24px;"><p class="empty-sub">На сегодня чисто.</p></div>`;
 
-  const totalMin = activeToday.reduce((sum, t) => sum + (t.duration_min || 60), 0);
-  const hrs = Math.floor(totalMin / 60);
-  const mins = totalMin % 60;
-  const loadLabel = `${hrs ? `${hrs} ч ` : ""}${mins || !hrs ? `${mins} мин` : ""}`.trim();
-  const loadPct = Math.min(100, Math.round((totalMin / 360) * 100));
-  const isOverload = totalMin > 360;
+  const drawersHtml = [
+    renderDrawer(
+      "day_soon",
+      "В 2–3 дня",
+      soonActive.length,
+      `<div class="task-list">${soonActive.map((t) => renderTaskRow(t, { pill: "to-day" })).join("")}</div>`
+    ),
+    renderDrawer(
+      "day_delegated",
+      "Поручено",
+      delegatedActive.length,
+      `<div class="task-list">${delegatedActive.map((t) => renderTaskRow(t, { sub: t.assignee ? `👤 ${t.assignee}` : null })).join("")}</div>`
+    ),
+    renderDrawer(
+      "day_done",
+      "Выполнено сегодня",
+      doneToday.length,
+      `<div class="task-list">${doneToday.map((t) => renderTaskRow(t)).join("")}</div>`
+    ),
+  ].join("");
 
   return `
     <div class="day-header">
-      <div class="section-label">Сегодня (${activeToday.length})</div>
-      <button class="btn btn-orange btn-xs" id="auto-intervals-btn">⚡ По интервалам</button>
+      <div class="section-label">Сегодня${activeToday.length ? ` · ${activeToday.length}` : ""}</div>
+      ${activeToday.length > 1 ? `<button class="quiet-link-btn" id="auto-intervals-btn">Расставить время</button>` : ""}
     </div>
-    <div class="load-meter">
-      <div class="load-meter-top">
-        <span>${isOverload ? "⚠️ Перегруз (> 6 ч) — перенеси 1–2 дела" : "Бюджет сил: <strong>" + loadLabel + "</strong> из 6 ч"}</span>
-        <span>${loadPct}%</span>
-      </div>
-      <div class="load-meter-track"><div class="load-meter-fill ${isOverload ? "overload" : ""}" style="width:${loadPct}%"></div></div>
-    </div>
-    <div class="mindful-note">📵 Между интервалами — приятное дело без соцсетей. Свайп влево — удалить, удержание — меню.</div>
-    ${prioBlock}
-    <div class="timeline-list">
-      ${
-        regularParts.length
-          ? regularParts.join("")
-          : prioToday.length
-            ? ""
-            : `<div class="empty-card" style="padding:18px;"><p class="empty-sub">На сегодня дел нет.</p></div>`
-      }
-    </div>
-
-    <div class="section-label" style="margin-top:20px;">В ближайшие 2–3 дня (${soon.filter((t) => !t.is_done).length})</div>
-    <div class="task-list">
-      ${
-        soon.length
-          ? soon.map((t) => renderTaskRow(t, { showSub: true, actionType: "soon" })).join("")
-          : `<div class="empty-card" style="padding:18px;"><p class="empty-sub">На ближайшие 2–3 дня пусто.</p></div>`
-      }
-    </div>
-
-    <div class="section-label" style="margin-top:20px;">Важно · поручено другим (${delegated.filter((t) => !t.is_done).length})</div>
-    <div class="task-list">
-      ${
-        delegated.length
-          ? delegated
-              .map((t) =>
-                renderTaskRow(t, {
-                  showSub: true,
-                  customSub: t.assignee ? `👤 ${t.assignee}` : "👤 Поручено",
-                  actionType: "delegated",
-                })
-              )
-              .join("")
-          : `<div class="empty-card" style="padding:18px;"><p class="empty-sub">Порученных задач пока нет.</p></div>`
-      }
-    </div>
+    ${pinnedHtml}
+    ${regularHtml}
+    ${drawersHtml}
   `;
 }
 
 function renderWeek() {
-  const week = sortActiveFirst(
-    state.tasks.filter((t) => t.bucket === "week" || t.bucket === "next_week")
+  const weekActive = sortActiveFirst(
+    state.tasks.filter((t) => (t.bucket === "week" || t.bucket === "next_week") && !t.is_done)
   );
-  const postponed = sortActiveFirst(state.tasks.filter((t) => t.bucket === "postponed"));
-  const dated = sortActiveFirst(
+  const postponedActive = sortActiveFirst(
+    state.tasks.filter((t) => t.bucket === "postponed" && !t.is_done)
+  );
+  const datedActive = sortActiveFirst(
     state.tasks
-      .filter((t) => t.bucket === "date")
+      .filter((t) => t.bucket === "date" && !t.is_done)
       .sort((a, b) => (a.due_date || "").localeCompare(b.due_date || ""))
   );
+  const doneWeek = state.tasks.filter(
+    (t) =>
+      (t.bucket === "week" || t.bucket === "next_week" || t.bucket === "postponed" || t.bucket === "date") &&
+      t.is_done
+  );
+
+  const drawersHtml = [
+    renderDrawer(
+      "week_postponed",
+      "Можно перенести",
+      postponedActive.length,
+      `<div class="task-list">${postponedActive.map((t) => renderTaskRow(t, { pill: "to-day" })).join("")}</div>`
+    ),
+    renderDrawer(
+      "week_dated",
+      "По датам",
+      datedActive.length,
+      `<div class="task-list">${datedActive.map((t) => renderTaskRow(t, { sub: formatDateRu(t.due_date) })).join("")}</div>`
+    ),
+    renderDrawer(
+      "week_done",
+      "Выполнено",
+      doneWeek.length,
+      `<div class="task-list">${doneWeek.map((t) => renderTaskRow(t)).join("")}</div>`
+    ),
+  ].join("");
 
   return `
-    <div class="section-label">На этой неделе (только я) (${week.filter((t) => !t.is_done).length})</div>
+    <div class="section-label">На неделе${weekActive.length ? ` · ${weekActive.length}` : ""}</div>
     <div class="task-list">
       ${
-        week.length
-          ? week.map((t) => renderTaskRow(t, { showSub: false, actionType: "week" })).join("")
-          : `<div class="empty-card" style="padding:18px;"><p class="empty-sub">На неделю пока ничего не вынесено.</p></div>`
+        weekActive.length
+          ? weekActive.map((t) => renderTaskRow(t, { pill: "to-day" })).join("")
+          : `<div class="empty-card" style="padding:20px;"><p class="empty-sub">На неделю пока пусто.</p></div>`
       }
     </div>
-
-    <div class="section-label" style="margin-top:20px;">Можно перенести (${postponed.filter((t) => !t.is_done).length})</div>
-    <div class="task-list">
-      ${
-        postponed.length
-          ? postponed.map((t) => renderTaskRow(t, { showSub: false, actionType: "postponed" })).join("")
-          : `<div class="empty-card" style="padding:18px;"><p class="empty-sub">Перенесённых дел нет.</p></div>`
-      }
-    </div>
-
-    <div class="section-label" style="margin-top:20px;">На конкретную дату (${dated.filter((t) => !t.is_done).length})</div>
-    <div class="task-list">
-      ${
-        dated.length
-          ? dated.map((t) => renderTaskRow(t, { showSub: true })).join("")
-          : `<div class="empty-card" style="padding:18px;"><p class="empty-sub">Дел с точной датой пока нет.</p></div>`
-      }
-    </div>
+    ${drawersHtml}
   `;
 }
 
@@ -1541,6 +1316,34 @@ function renderStats() {
     filtered = state.tasks.filter((t) => t.bucket === "trash");
   }
 
+  const listSection = state.statsFilter
+    ? `
+      <div class="section-label" style="margin-top:18px;">${listTitle} (${filtered.length})</div>
+      <div class="task-list">
+        ${
+          filtered.length
+            ? filtered
+                .slice()
+                .reverse()
+                .map((t) => {
+                  let sub = null;
+                  if (t.bucket === "trash") {
+                    sub = t.trash_reason === "long_term" ? "Долгий срок" : "Не важно";
+                  } else if (t.bucket === "delegated" && t.assignee) {
+                    sub = `👤 ${t.assignee}`;
+                  }
+                  return renderTaskRow(t, {
+                    sub,
+                    pill: t.bucket !== "inbox" ? "restore" : null,
+                  });
+                })
+                .join("")
+            : `<div class="empty-card" style="padding:18px;"><p class="empty-sub">Здесь пока пусто.</p></div>`
+        }
+      </div>
+    `
+    : "";
+
   return `
     <div class="stats-grid">
       <button class="stat-card clickable ${state.statsFilter === "done_today" ? "active" : ""}" data-stats-filter="done_today">
@@ -1549,7 +1352,7 @@ function renderStats() {
       </button>
       <button class="stat-card clickable ${state.statsFilter === "delegated" ? "active" : ""}" data-stats-filter="delegated">
         <div class="stat-val">${s.delegated_count}</div>
-        <div class="stat-label">Поручено другим</div>
+        <div class="stat-label">Поручено</div>
       </button>
       <button class="stat-card clickable ${state.statsFilter === "inbox" ? "active" : ""}" data-stats-filter="inbox">
         <div class="stat-val">${s.inbox_count}</div>
@@ -1562,29 +1365,10 @@ function renderStats() {
     </div>
 
     <button class="stats-extra-pill ${state.statsFilter === "done_total" ? "active" : ""}" data-stats-filter="done_total">
-      Всего выполнено за всё время: <strong>${s.done_total}</strong>
+      Всего закрыто: <strong>${s.done_total}</strong>
     </button>
 
-    <div class="section-label" style="margin-top:18px;">${listTitle} (${filtered.length})</div>
-    <div class="task-list">
-      ${
-        filtered.length
-          ? filtered
-              .slice()
-              .reverse()
-              .map((t) => {
-                let customSub = null;
-                if (t.bucket === "trash") {
-                  customSub = t.trash_reason === "long_term" ? "Недели / месяцы" : "Не важно";
-                } else if (t.bucket === "delegated") {
-                  customSub = t.assignee ? `👤 ${t.assignee}` : "👤 Поручено";
-                }
-                return renderTaskRow(t, { showSub: true, customSub, actionType: "to-inbox" });
-              })
-              .join("")
-          : `<div class="empty-card" style="padding:18px;"><p class="empty-sub">Здесь пока пусто.</p></div>`
-      }
-    </div>
+    ${listSection}
   `;
 }
 
@@ -1628,8 +1412,114 @@ function render() {
   else if (state.tab === "day") main.innerHTML = renderDay();
   else if (state.tab === "week") main.innerHTML = renderWeek();
   else if (state.tab === "stats") main.innerHTML = renderStats();
+}
 
-  syncPriorityAlert(false);
+/* Task Detail Sheet ("Провалиться внутрь дела") */
+const DETAIL_BUCKETS = [
+  { id: "today", label: "Сегодня" },
+  { id: "soon", label: "В 2–3 дня" },
+  { id: "week", label: "На неделю" },
+  { id: "postponed", label: "Перенести" },
+  { id: "delegated", label: "Поручить" },
+  { id: "inbox", label: "Коробка" },
+];
+
+function renderDetailControls() {
+  const d = state.detailDraft;
+  document.getElementById("detail-prio-btn").innerHTML = ICONS.flame;
+  document.getElementById("detail-prio-btn").classList.toggle("active", d.is_priority);
+
+  document.getElementById("detail-bucket-chips").innerHTML = DETAIL_BUCKETS.map(
+    (b) => `<button type="button" class="chip ${d.bucket === b.id ? "active" : ""}" data-detail-bucket="${b.id}">${b.label}</button>`
+  ).join("");
+
+  document.getElementById("detail-delegate-box").classList.toggle("hidden", d.bucket !== "delegated");
+  document.getElementById("detail-time-box").classList.toggle("hidden", d.bucket !== "today" && d.bucket !== "date");
+
+  document.getElementById("detail-duration-chips").innerHTML = QUICK_DURATIONS.map(
+    (dur) => `<button type="button" class="chip ${d.duration === dur ? "active" : ""}" data-detail-dur="${dur}">${dur}м</button>`
+  ).join("");
+
+  document.getElementById("detail-reward-chips").innerHTML = PLEASANT_REWARDS.map(
+    (r) => `<button type="button" class="chip ${d.reward === r ? "active" : ""}" data-detail-reward="${escapeHtml(r)}">${escapeHtml(r)}</button>`
+  ).join("");
+
+  document.getElementById("detail-reward-summary").textContent = d.reward
+    ? `🎁 ${d.reward}`
+    : "🎁 Поощрение";
+  document.getElementById("detail-reward-toggle").classList.toggle("open", d.rewardOpen);
+  document.getElementById("detail-reward-box").classList.toggle("hidden", !d.rewardOpen);
+}
+
+function openTaskDetail(taskId) {
+  const task = state.tasks.find((t) => t.id === taskId);
+  if (!task) return;
+  haptic("light");
+
+  const mappedBucket =
+    task.bucket === "tomorrow" ? "soon" : task.bucket === "next_week" ? "week" : task.bucket;
+
+  state.detailDraft = {
+    taskId,
+    bucket: mappedBucket === "trash" ? "inbox" : mappedBucket,
+    duration: task.duration_min || 60,
+    reward: task.reward || "",
+    is_priority: Boolean(task.is_priority),
+    rewardOpen: false,
+  };
+
+  document.getElementById("detail-title-input").value = task.title;
+  document.getElementById("detail-assignee-input").value = task.assignee || "";
+  document.getElementById("detail-time-input").value = task.start_time || "";
+  document.getElementById("detail-date-input").value = task.due_date || getLocalIsoDate(0);
+  document.getElementById("detail-reward-input").value = task.reward || "";
+  document.getElementById("detail-done-btn").textContent = task.is_done ? "↩ Вернуть" : "✓ Выполнить";
+
+  renderDetailControls();
+  document.getElementById("task-detail-modal").classList.remove("hidden");
+}
+
+function applyTaskDetail(closeModal = true) {
+  const d = state.detailDraft;
+  const task = state.tasks.find((t) => t.id === d.taskId);
+  if (!task) return null;
+
+  const newTitle = document.getElementById("detail-title-input").value.trim();
+  if (newTitle) task.title = newTitle;
+
+  const dateVal = document.getElementById("detail-date-input").value || getLocalIsoDate(0);
+  const timeVal = document.getElementById("detail-time-input").value || null;
+  const assigneeVal = document.getElementById("detail-assignee-input").value.trim() || null;
+  const rewardVal = document.getElementById("detail-reward-input").value.trim() || d.reward || null;
+  const todayIso = getLocalIsoDate(0);
+
+  let finalBucket = d.bucket;
+  let finalDue = null;
+  if (finalBucket === "today" || finalBucket === "date") {
+    finalBucket = dateVal === todayIso ? "today" : "date";
+    finalDue = dateVal;
+  } else if (finalBucket === "soon") {
+    finalDue = getLocalIsoDate(2);
+  }
+
+  task.bucket = finalBucket;
+  task.due_date = finalDue;
+  task.is_priority = Boolean(d.is_priority);
+  task.duration_min = d.duration || 60;
+  task.start_time = finalBucket === "today" || finalBucket === "date" ? timeVal : null;
+  task.assignee = finalBucket === "delegated" ? assigneeVal : null;
+  task.reward = rewardVal;
+  if (finalBucket === "delegated") task.category = "delegate";
+  else if (finalBucket === "postponed") task.category = "postpone";
+  else task.category = "only_me";
+
+  if (closeModal) {
+    document.getElementById("task-detail-modal").classList.add("hidden");
+    state.detailDraft.taskId = null;
+  }
+  render();
+  persistTasks();
+  return task;
 }
 
 /* Long-Press Context Menu & Rename Modal */
@@ -2161,7 +2051,17 @@ document.getElementById("main-content").addEventListener("click", async (e) => {
   const statsBtn = e.target.closest("[data-stats-filter]");
   if (statsBtn) {
     hapticSelect();
-    state.statsFilter = statsBtn.dataset.statsFilter;
+    const clicked = statsBtn.dataset.statsFilter;
+    state.statsFilter = state.statsFilter === clicked ? null : clicked;
+    render();
+    return;
+  }
+
+  const drawerBtn = e.target.closest("[data-drawer]");
+  if (drawerBtn) {
+    hapticSelect();
+    const key = drawerBtn.dataset.drawer;
+    state.openDrawers[key] = !state.openDrawers[key];
     render();
     return;
   }
@@ -2191,7 +2091,13 @@ document.getElementById("main-content").addEventListener("click", async (e) => {
   if (triageBtn) {
     const id = Number(triageBtn.dataset.id);
     const kind = triageBtn.dataset.triage;
-    if (kind === "postponed") {
+    const task = state.tasks.find((t) => t.id === id);
+    if (kind === "today-fast") {
+      await triageTask(id, "today", {
+        category: "only_me",
+        reward: task?.reward || randomReward(),
+      });
+    } else if (kind === "postponed") {
       await triageTask(id, "postponed", { category: "postpone" });
     } else if (kind === "not_important") {
       await triageTask(id, "trash", { category: "not_important", trash_reason: "not_important" });
@@ -2214,6 +2120,14 @@ document.getElementById("main-content").addEventListener("click", async (e) => {
     if (act === "toggle-prio") togglePriority(id);
     if (act === "swipe-delete") deleteOrTrashTask(id);
     if (act === "open-ctx") openContextMenu(id);
+    if (act === "open-detail") openTaskDetail(id);
+    if (act === "quick-today") {
+      const task = state.tasks.find((t) => t.id === id);
+      await triageTask(id, "today", {
+        category: "only_me",
+        reward: task?.reward || randomReward(),
+      });
+    }
     if (act === "to-inbox") await triageTask(id, "inbox");
     if (act === "defer") deferTask(id);
     if (act === "pick-inbox") {
@@ -2397,14 +2311,96 @@ document.getElementById("sched-priority-btn").addEventListener("click", () => {
   document.getElementById("sched-priority-btn").classList.toggle("active", state.scheduleDraft.is_priority);
 });
 
-/* Priority Alert Events */
-document.getElementById("priority-alert-jump").addEventListener("click", () => {
-  haptic("light");
-  triggerPriorityWake();
+/* Task Detail Sheet Events */
+document.getElementById("task-detail-modal").addEventListener("click", (e) => {
+  if (e.target.id === "task-detail-modal") {
+    document.getElementById("task-detail-modal").classList.add("hidden");
+    state.detailDraft.taskId = null;
+    return;
+  }
+  const bChip = e.target.closest("[data-detail-bucket]");
+  if (bChip) {
+    hapticSelect();
+    state.detailDraft.bucket = bChip.dataset.detailBucket;
+    if (state.detailDraft.bucket === "today") {
+      document.getElementById("detail-date-input").value = getLocalIsoDate(0);
+    }
+    renderDetailControls();
+    return;
+  }
+  const dChip = e.target.closest("[data-detail-dur]");
+  if (dChip) {
+    hapticSelect();
+    state.detailDraft.duration = Number(dChip.dataset.detailDur);
+    renderDetailControls();
+    return;
+  }
+  const rChip = e.target.closest("[data-detail-reward]");
+  if (rChip) {
+    hapticSelect();
+    state.detailDraft.reward = rChip.dataset.detailReward;
+    document.getElementById("detail-reward-input").value = state.detailDraft.reward;
+    renderDetailControls();
+  }
 });
-document.getElementById("priority-alert-close").addEventListener("click", () => {
-  state.priorityAlertDismissed = true;
-  document.getElementById("priority-alert").classList.add("hidden");
+
+document.getElementById("detail-prio-btn").addEventListener("click", () => {
+  hapticSelect();
+  state.detailDraft.is_priority = !state.detailDraft.is_priority;
+  renderDetailControls();
+});
+
+document.getElementById("detail-reward-toggle").addEventListener("click", () => {
+  hapticSelect();
+  state.detailDraft.rewardOpen = !state.detailDraft.rewardOpen;
+  renderDetailControls();
+});
+
+document.getElementById("detail-reward-input").addEventListener("input", (e) => {
+  state.detailDraft.reward = e.target.value;
+  document.getElementById("detail-reward-summary").textContent = e.target.value.trim()
+    ? `🎁 ${e.target.value.trim()}`
+    : "🎁 Поощрение";
+});
+
+document.getElementById("detail-save-btn").addEventListener("click", () => {
+  applyTaskDetail(true);
+});
+
+document.getElementById("detail-focus-btn").addEventListener("click", () => {
+  const task = applyTaskDetail(true);
+  if (task) {
+    startTimer({
+      mode: "focus",
+      minutes: task.duration_min || 60,
+      title: task.title,
+      taskId: task.id,
+    });
+  }
+});
+
+document.getElementById("detail-cal-btn").addEventListener("click", () => {
+  const task = applyTaskDetail(true);
+  if (task) openCalendarModal(task.id);
+});
+
+document.getElementById("detail-done-btn").addEventListener("click", () => {
+  const id = state.detailDraft.taskId;
+  document.getElementById("task-detail-modal").classList.add("hidden");
+  state.detailDraft.taskId = null;
+  if (id) toggleDone(id, false);
+});
+
+document.getElementById("detail-delete-btn").addEventListener("click", () => {
+  const id = state.detailDraft.taskId;
+  document.getElementById("task-detail-modal").classList.add("hidden");
+  state.detailDraft.taskId = null;
+  if (id) deleteOrTrashTask(id);
+});
+
+document.getElementById("detail-share-tg-btn").addEventListener("click", () => {
+  const task = applyTaskDetail(true);
+  if (task) shareDelegatedTask(task);
 });
 
 /* Context Menu & Rename Events */
@@ -2422,7 +2418,7 @@ document.getElementById("context-modal").addEventListener("click", async (e) => 
 
   if (act === "prio") togglePriority(id);
   else if (act === "done") toggleDone(id, false);
-  else if (act === "schedule") openScheduleModal(id, true);
+  else if (act === "schedule") openTaskDetail(id);
   else if (act === "postpone") await triageTask(id, "postponed", { category: "postpone" });
   else if (act === "delegate") openDelegateModal(id);
   else if (act === "inbox") await triageTask(id, "inbox");
@@ -2588,6 +2584,7 @@ document.addEventListener("keydown", (e) => {
   state.calendarTaskId = null;
   state.contextTaskId = null;
   state.renameTaskId = null;
+  state.detailDraft.taskId = null;
   [
     "schedule-modal",
     "delegate-modal",
@@ -2597,6 +2594,7 @@ document.addEventListener("keydown", (e) => {
     "voice-modal",
     "context-modal",
     "rename-modal",
+    "task-detail-modal",
   ].forEach((id) => {
     document.getElementById(id).classList.add("hidden");
   });
@@ -2630,9 +2628,13 @@ loadTasksFromStore()
   .then((tasks) => {
     state.tasks = tasks;
     const hasPrio = tasks.some((t) => t.is_priority && !t.is_done && t.bucket !== "trash");
-    if (hasPrio) state.wakeHighlight = true;
+    if (hasPrio) {
+      state.wakeHighlight = true;
+      try {
+        tg?.HapticFeedback?.notificationOccurred?.("warning");
+      } catch (_) {}
+    }
     render();
-    syncPriorityAlert(true);
     if (hasPrio) {
       setTimeout(() => {
         state.wakeHighlight = false;

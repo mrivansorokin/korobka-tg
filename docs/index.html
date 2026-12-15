@@ -4,6 +4,12 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>Коробка — дела без лишнего</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./icon-180.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Коробка" />
+  <meta name="theme-color" content="#121318" />
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -15,15 +21,37 @@
     <header class="topbar">
       <div class="topbar-title" id="topbar-title">ИНБОКС</div>
       <div class="topbar-actions">
+        <button class="icon-btn" id="voice-cfg-btn" aria-label="Настройка голосового ввода" title="Настройка голосового ввода">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="9" y="2" width="6" height="11" rx="3"></rect>
+            <path d="M5 10a7 7 0 0 0 14 0"></path>
+            <line x1="12" y1="17" x2="12" y2="21"></line>
+          </svg>
+        </button>
         <button class="icon-btn" id="theme-toggle" aria-label="Сменить тему" title="Сменить тему"></button>
-        <button class="icon-btn" id="profile-btn" aria-label="Профиль" title="Профиль">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
-            <circle cx="12" cy="7" r="4"></circle>
+        <button class="icon-btn" id="install-top-btn" aria-label="Добавить на экран Домой" title="Добавить на экран Домой">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="5" y="2" width="14" height="20" rx="3"></rect>
+            <path d="M12 8v6M9 11l3-3 3 3"></path>
           </svg>
         </button>
       </div>
     </header>
+
+    <div class="focus-bar hidden" id="focus-bar">
+      <div class="focus-bar-main">
+        <div class="focus-bar-info">
+          <span class="focus-bar-tag" id="focus-bar-tag">ФОКУС</span>
+          <span class="focus-bar-title" id="focus-bar-title"></span>
+        </div>
+        <div class="focus-bar-controls">
+          <span class="focus-bar-clock" id="focus-bar-clock">00:00</span>
+          <button type="button" class="focus-ctl-btn done" id="focus-done-btn" title="Завершить">✓</button>
+          <button type="button" class="focus-ctl-btn" id="focus-stop-btn" title="Остановить">✕</button>
+        </div>
+      </div>
+      <div class="focus-bar-track"><div class="focus-bar-fill" id="focus-bar-fill"></div></div>
+    </div>
 
     <main class="main-content" id="main-content"></main>
 
@@ -163,7 +191,8 @@
 
   <!-- Reward Celebration Modal -->
   <div class="modal-backdrop hidden" id="reward-modal">
-    <div class="modal-sheet">
+    <div class="modal-sheet modal-sheet-rel">
+      <div class="confetti-stage" id="confetti-stage"></div>
       <div class="modal-title">🎉 Дело закрыто!</div>
       <p class="modal-sub" id="reward-modal-task"></p>
       <div class="reward-celebrate-box">
@@ -171,7 +200,75 @@
         <div class="reward-celebrate-prize" id="reward-modal-prize"></div>
       </div>
       <div class="mindful-note">📵 15–20 минут без соцсетей и новостей. Дай голове настоящий отдых.</div>
-      <button type="button" class="btn btn-orange full-width" id="reward-close-btn">Кайф, иду отдыхать</button>
+      <div class="modal-stack">
+        <button type="button" class="btn btn-orange full-width" id="reward-start-break-btn">⏱ Запустить 20 мин отдыха</button>
+        <button type="button" class="btn btn-dark full-width" id="reward-close-btn">Просто закрыть</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add to iPhone Home Screen Modal -->
+  <div class="modal-backdrop hidden" id="homescreen-modal">
+    <div class="modal-sheet modal-sheet-lg">
+      <div class="modal-title">📲 На экран iPhone</div>
+      <p class="modal-sub">Выбирай удобный способ добавления иконки:</p>
+
+      <div class="hs-box">
+        <div class="hs-box-title">Способ 1 — Иконка Telegram (общая память ☁️)</div>
+        <div class="hs-steps">
+          1. Открой <strong>@BotFather</strong> → <code>/mybots</code> → <code>@myboxplaner_bot</code><br/>
+          2. <strong>Bot Settings</strong> → <strong>Configure Mini App</strong> → <strong>Enable</strong><br/>
+          3. Вставь ссылку на приложение.<br/>
+          После этого в меню <strong>⋯</strong> сверху появится «На экран „Домой“».
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-dark btn-xs" id="hs-copy-url-btn">📋 Скопировать ссылку</button>
+          <button type="button" class="btn btn-orange btn-xs" id="hs-open-botfather-btn">🤖 @BotFather</button>
+        </div>
+      </div>
+
+      <div class="hs-box">
+        <div class="hs-box-title">Способ 2 — Отдельное приложение через Safari</div>
+        <div class="hs-steps">
+          Открой ссылку в Safari → нажми <strong>Поделиться</strong> (квадрат со стрелкой) → <strong>На экран «Домой»</strong>.<br/>
+          <em>Память будет локальной на iPhone, отдельно от Telegram.</em>
+        </div>
+        <button type="button" class="btn btn-cream full-width btn-xs" id="hs-open-safari-btn">🧭 Открыть в Safari</button>
+      </div>
+
+      <button type="button" class="btn btn-trash full-width" id="hs-close-btn">Закрыть</button>
+    </div>
+  </div>
+
+  <!-- Voice AI Setup Modal -->
+  <div class="modal-backdrop hidden" id="voice-modal">
+    <div class="modal-sheet modal-sheet-lg">
+      <div class="modal-title">🎙 Умный голосовой ввод</div>
+      <p class="modal-sub">
+        На iPhone Telegram блокирует обычную веб-диктовку в кнопках, но с бесплатным ключом Gemini можно наговорить хоть 5 дел одной фразой — ИИ сам разобьёт их на карточки в Коробке.
+      </p>
+
+      <button type="button" class="btn btn-cream full-width" id="voice-get-key-btn" style="margin-bottom:12px;">
+        🔑 Получить бесплатный ключ Gemini (10 сек)
+      </button>
+
+      <div class="field-label">Ключ (хранится только у тебя в Telegram)</div>
+      <input
+        type="password"
+        id="voice-key-input"
+        class="date-input"
+        placeholder="Вставь ключ AIza... или gsk_..."
+        autocomplete="off"
+      />
+      <div class="mindful-note" id="voice-key-status">
+        Совет: при обычной диктовке с микрофона клавиатуры iPhone разделяй дела знаком «;» — они тоже добавятся отдельными карточками.
+      </div>
+
+      <div class="modal-actions modal-actions-3">
+        <button type="button" class="btn btn-dark" id="voice-cancel-btn">Отмена</button>
+        <button type="button" class="btn btn-orange" id="voice-save-btn">Сохранить</button>
+        <button type="button" class="btn btn-trash" id="voice-clear-btn">Удалить ключ</button>
+      </div>
     </div>
   </div>
 

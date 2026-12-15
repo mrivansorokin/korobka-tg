@@ -211,6 +211,8 @@ const state = {
   statsFilter: "done_today", // "done_today" | "done_total" | "delegated" | "inbox" | "trash"
   tasks: [],
   user: { first_name: tg?.initDataUnsafe?.user?.first_name || "Друг" },
+  aiKey: localStorage.getItem("korobka_ai_key_local") || "",
+  lastRewardPrize: PLEASANT_REWARDS[0],
   editingTaskId: null,
   deferredIds: [],
   priorityTaskId: null,
@@ -219,6 +221,11 @@ const state = {
   delegateTaskId: null,
   calendarTaskId: null,
 };
+
+const APP_PUBLIC_URL = "https://mrivansorokin.github.io/korobka-tg/";
+const TIMER_KEY = "korobka_timer_v1";
+const AI_KEY_LOCAL = "korobka_ai_key_local";
+let timerInterval = null;
 
 const TAB_TITLES = {
   home: "ГЛАВНЫЙ",
@@ -408,21 +415,29 @@ function sortActiveFirst(list) {
   return [...list].sort((a, b) => Number(a.is_done) - Number(b.is_done));
 }
 
-async function addTask(title) {
-  const clean = title.trim();
-  if (!clean) return;
+async function addTask(rawInput) {
+  const parts = String(rawInput || "")
+    .split(/[\n;]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return;
+
   haptic("medium");
-  state.tasks.push(
-    normalizeTask({
-      id: nextId(),
-      title: clean,
-      bucket: "inbox",
-      created_at: new Date().toISOString(),
-    })
-  );
+  const nowIso = new Date().toISOString();
+  let idCounter = nextId();
+  for (const title of parts) {
+    state.tasks.push(
+      normalizeTask({
+        id: idCounter++,
+        title,
+        bucket: "inbox",
+        created_at: nowIso,
+      })
+    );
+  }
   render();
   persistTasks();
-  showToast("В коробке");
+  showToast(parts.length === 1 ? "В коробке" : `Добавлено в коробку: ${parts.length}`);
 }
 
 async function triageTask(taskId, bucket, opts = {}, allowUndo = true) {
@@ -504,11 +519,31 @@ function saveTitle(taskId, newTitle) {
   if (changed) persistTasks();
 }
 
+function spawnConfetti() {
+  const stage = document.getElementById("confetti-stage");
+  if (!stage) return;
+  stage.innerHTML = "";
+  const colors = ["#ea5825", "#ff8a5b", "#f7efe8", "#ffd166"];
+  for (let i = 0; i < 16; i++) {
+    const piece = document.createElement("span");
+    piece.className = "confetti-piece";
+    piece.style.left = `${6 + Math.random() * 88}%`;
+    piece.style.background = colors[i % colors.length];
+    piece.style.animationDelay = `${(Math.random() * 0.2).toFixed(2)}s`;
+    stage.appendChild(piece);
+  }
+  setTimeout(() => {
+    stage.innerHTML = "";
+  }, 900);
+}
+
 function openRewardModal(task) {
   const prize = task.reward || randomReward();
+  state.lastRewardPrize = prize;
   document.getElementById("reward-modal-task").textContent = task.title;
   document.getElementById("reward-modal-prize").textContent = prize;
   document.getElementById("reward-modal").classList.remove("hidden");
+  spawnConfetti();
 }
 
 function toggleDone(taskId, fromInboxCard = false) {
@@ -552,13 +587,118 @@ function toggleDone(taskId, fromInboxCard = false) {
   }
 }
 
-function addToHomeScreen() {
+function openHomeScreenModal() {
   haptic("light");
   if (typeof tg?.addToHomeScreen === "function") {
-    tg.addToHomeScreen();
-  } else {
-    showToast("Нажми ⋯ сверху справа → «На экран „Домой“»");
+    try {
+      tg.addToHomeScreen();
+    } catch (_) {}
   }
+  document.getElementById("homescreen-modal").classList.remove("hidden");
+}
+
+try {
+  tg?.onEvent?.("homeScreenAdded", () => {
+    document.getElementById("homescreen-modal").classList.add("hidden");
+    showToast("Иконка добавлена на экран Домой!");
+  });
+} catch (_) {}
+
+/* Live Focus & 20-Min Break Timer */
+function playSoftChime() {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    const ctx = new Ctx();
+    const notes = [523.25, 659.25];
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.value = freq;
+      const t0 = ctx.currentTime + idx * 0.16;
+      gain.gain.setValueAtTime(0.001, t0);
+      gain.gain.exponentialRampToValueAtTime(0.12, t0 + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.35);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t0);
+      osc.stop(t0 + 0.38);
+    });
+  } catch (_) {}
+}
+
+function getSavedTimer() {
+  try {
+    const raw = localStorage.getItem(TIMER_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function clearTimerStorage() {
+  try {
+    localStorage.removeItem(TIMER_KEY);
+  } catch (_) {}
+  if (timerInterval) {
+    clearInterval(timerInterval);
+    timerInterval = null;
+  }
+  document.getElementById("focus-bar").classList.add("hidden");
+}
+
+function tickTimer() {
+  const t = getSavedTimer();
+  const bar = document.getElementById("focus-bar");
+  if (!t) {
+    clearTimerStorage();
+    return;
+  }
+  const leftMs = t.endAt - Date.now();
+  if (leftMs <= 0) {
+    clearTimerStorage();
+    try {
+      tg?.HapticFeedback?.notificationOccurred?.("success");
+    } catch (_) {}
+    playSoftChime();
+    showToast(
+      t.mode === "break"
+        ? "Перерыв окончен — можно к следующей задаче!"
+        : `Время интервала вышло: ${t.title}`
+    );
+    return;
+  }
+
+  const totalSec = Math.ceil(leftMs / 1000);
+  const mm = String(Math.floor(totalSec / 60)).padStart(2, "0");
+  const ss = String(totalSec % 60).padStart(2, "0");
+  const pct = Math.max(0, Math.min(100, ((t.totalMs - leftMs) / t.totalMs) * 100));
+
+  bar.classList.remove("hidden");
+  bar.classList.toggle("break-mode", t.mode === "break");
+  document.getElementById("focus-bar-tag").textContent = t.mode === "break" ? "ОТДЫХ" : "ФОКУС";
+  document.getElementById("focus-bar-title").textContent = t.title;
+  document.getElementById("focus-bar-clock").textContent = `${mm}:${ss}`;
+  document.getElementById("focus-bar-fill").style.width = `${pct.toFixed(1)}%`;
+}
+
+function startTimer({ mode, minutes, title, taskId = null }) {
+  const totalMs = Math.max(1, minutes) * 60 * 1000;
+  const payload = {
+    mode,
+    title,
+    taskId,
+    totalMs,
+    endAt: Date.now() + totalMs,
+  };
+  try {
+    localStorage.setItem(TIMER_KEY, JSON.stringify(payload));
+  } catch (_) {}
+  if (timerInterval) clearInterval(timerInterval);
+  tickTimer();
+  timerInterval = setInterval(tickTimer, 1000);
+  haptic("medium");
 }
 
 function shareDelegatedTask(task) {
@@ -1003,6 +1143,11 @@ function renderTimelineCard(task) {
           ${intervalLabel}
         </button>
         <div class="timeline-actions">
+          ${
+            !task.is_done
+              ? `<button class="task-row-action" data-action="start-focus" data-id="${task.id}" title="Запустить таймер фокуса">▶</button>`
+              : ""
+          }
           <button class="task-row-action" data-action="open-cal" data-id="${task.id}" title="Добавить в календарь">📅</button>
           <button class="task-row-action" data-action="to-inbox" data-id="${task.id}" title="Вернуть в коробку">↩</button>
         </div>
@@ -1065,10 +1210,24 @@ function renderDay() {
   });
   doneToday.forEach((t) => timelineParts.push(renderTimelineCard(t)));
 
+  const totalMin = activeToday.reduce((sum, t) => sum + (t.duration_min || 60), 0);
+  const hrs = Math.floor(totalMin / 60);
+  const mins = totalMin % 60;
+  const loadLabel = `${hrs ? `${hrs} ч ` : ""}${mins || !hrs ? `${mins} мин` : ""}`.trim();
+  const loadPct = Math.min(100, Math.round((totalMin / 360) * 100));
+  const isOverload = totalMin > 360;
+
   return `
     <div class="day-header">
       <div class="section-label">Сегодня (${activeToday.length})</div>
       <button class="btn btn-orange btn-xs" id="auto-intervals-btn">⚡ По интервалам</button>
+    </div>
+    <div class="load-meter">
+      <div class="load-meter-top">
+        <span>${isOverload ? "⚠️ Перегруз (> 6 ч) — перенеси 1–2 дела" : "Бюджет сил: <strong>" + loadLabel + "</strong> из 6 ч"}</span>
+        <span>${loadPct}%</span>
+      </div>
+      <div class="load-meter-track"><div class="load-meter-fill ${isOverload ? "overload" : ""}" style="width:${loadPct}%"></div></div>
     </div>
     <div class="mindful-note">📵 Между интервалами — приятное дело без соцсетей. За каждую задачу — поощрение.</div>
     <div class="timeline-list">
@@ -1260,58 +1419,247 @@ function render() {
   else if (state.tab === "stats") main.innerHTML = renderStats();
 }
 
-// Voice Input (only show button when Web Speech API is actually supported)
+// Voice Input: AI Brain-Dump (Gemini / Groq) + Web Speech API + Modal Setup
 const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
 const micBtn = document.getElementById("mic-btn");
 const captureInput = document.getElementById("capture-input");
+const defaultPlaceholder = captureInput.placeholder;
 
-if (!SpeechRec) {
-  micBtn.classList.add("hidden");
-  captureInput.classList.add("no-mic");
-} else {
-  let recognition = null;
-  let isRecording = false;
-  micBtn.addEventListener("click", () => {
-    if (isRecording && recognition) {
-      recognition.stop();
+function syncVoiceBadge() {
+  document.getElementById("voice-cfg-btn").classList.toggle("has-dot", Boolean(state.aiKey));
+}
+
+function openVoiceModal() {
+  document.getElementById("voice-key-input").value = state.aiKey || "";
+  document.getElementById("voice-key-status").textContent = state.aiKey
+    ? "✅ Ключ подключён! Нажми на микрофон внизу, наговори дела и нажми ещё раз — ИИ сам разобьёт их на карточки."
+    : "Совет: при обычной диктовке с микрофона клавиатуры iPhone разделяй дела знаком «;» — они тоже добавятся отдельными карточками.";
+  document.getElementById("voice-modal").classList.remove("hidden");
+}
+
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const res = String(reader.result || "");
+      const idx = res.indexOf(",");
+      resolve(idx >= 0 ? res.slice(idx + 1) : res);
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function transcribeWithAI(blob) {
+  const key = state.aiKey.trim();
+  if (key.startsWith("gsk_")) {
+    const ext = (blob.type || "").includes("mp4") ? "m4a" : "webm";
+    const fd = new FormData();
+    fd.append("file", blob, `voice.${ext}`);
+    fd.append("model", "whisper-large-v3-turbo");
+    fd.append("language", "ru");
+    const resp = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${key}` },
+      body: fd,
+    });
+    if (!resp.ok) throw new Error(`Groq HTTP ${resp.status}`);
+    const data = await resp.json();
+    const txt = (data.text || "").trim();
+    return txt ? [txt] : [];
+  }
+
+  const b64 = await blobToBase64(blob);
+  const baseMime = (blob.type || "audio/mp4").split(";")[0] || "audio/mp4";
+  const prompt =
+    'Расшифруй русскую речь пользователя и выдели из неё отдельные задачи/дела. ' +
+    'Верни ТОЛЬКО валидный JSON-массив строк на русском языке без markdown, например ["позвонить Артуру", "купить кофе"]. ' +
+    'Если сказана одна мысль — верни массив из одного элемента. Если тишина — верни [].';
+
+  let rawText = "";
+  const interResp = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-goog-api-key": key,
+      "Api-Revision": "2026-05-20",
+    },
+    body: JSON.stringify({
+      model: "gemini-4-hydrogen",
+      input: [
+        { type: "text", text: prompt },
+        { type: "audio", data: b64, mime_type: baseMime },
+      ],
+    }),
+  });
+
+  if (interResp.ok) {
+    const d = await interResp.json();
+    if (d.output_text) {
+      rawText = d.output_text;
+    } else if (Array.isArray(d.steps)) {
+      for (const s of d.steps) {
+        for (const c of s.content || []) {
+          if (c.type === "text" && c.text) rawText += c.text;
+        }
+      }
+    }
+  } else {
+    const gcResp = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(key)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [
+            {
+              parts: [
+                { text: prompt },
+                { inline_data: { mime_type: baseMime, data: b64 } },
+              ],
+            },
+          ],
+        }),
+      }
+    );
+    if (!gcResp.ok) throw new Error(`Gemini HTTP ${gcResp.status}`);
+    const gcData = await gcResp.json();
+    rawText = gcData.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") || "";
+  }
+
+  const cleaned = rawText.replace(/```json|```/gi, "").trim();
+  const parsed = JSON.parse(cleaned);
+  return Array.isArray(parsed) ? parsed.map((s) => String(s).trim()).filter(Boolean) : [];
+}
+
+let mediaRecorder = null;
+let mediaStream = null;
+let recTimer = null;
+let recSec = 0;
+let speechRec = null;
+let speechActive = false;
+
+function stopMediaTracks() {
+  if (recTimer) {
+    clearInterval(recTimer);
+    recTimer = null;
+  }
+  if (mediaStream) {
+    mediaStream.getTracks().forEach((tr) => tr.stop());
+    mediaStream = null;
+  }
+}
+
+micBtn.addEventListener("click", async () => {
+  if (mediaRecorder && mediaRecorder.state === "recording") {
+    mediaRecorder.stop();
+    return;
+  }
+
+  if (state.aiKey) {
+    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+      showToast("Запись аудио не поддерживается этим экраном");
       return;
     }
-    recognition = new SpeechRec();
-    recognition.lang = "ru-RU";
-    recognition.interimResults = true;
-    recognition.continuous = false;
+    try {
+      mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mimeType = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", ""].find(
+        (t) => !t || window.MediaRecorder.isTypeSupported?.(t)
+      );
+      const chunks = [];
+      mediaRecorder = mimeType ? new MediaRecorder(mediaStream, { mimeType }) : new MediaRecorder(mediaStream);
+
+      mediaRecorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+      };
+
+      mediaRecorder.onstop = async () => {
+        stopMediaTracks();
+        micBtn.classList.remove("recording");
+        micBtn.classList.add("busy");
+        captureInput.placeholder = "✨ Распознаю и разбираю на задачи...";
+        try {
+          const blob = new Blob(chunks, { type: mediaRecorder.mimeType || "audio/mp4" });
+          const tasks = await transcribeWithAI(blob);
+          if (tasks.length > 0) {
+            await addTask(tasks.join("\n"));
+          } else {
+            showToast("Речь не распознана — попробуй ещё раз");
+          }
+        } catch (err) {
+          console.error("AI Voice error:", err);
+          showToast("Ошибка распознавания — проверь ключ в настройках");
+        } finally {
+          micBtn.classList.remove("busy");
+          captureInput.placeholder = defaultPlaceholder;
+          mediaRecorder = null;
+        }
+      };
+
+      recSec = 0;
+      micBtn.classList.add("recording");
+      captureInput.placeholder = "🎙 Запись 0:00 — нажми ещё раз, чтобы отправить";
+      recTimer = setInterval(() => {
+        recSec++;
+        const m = Math.floor(recSec / 60);
+        const s = String(recSec % 60).padStart(2, "0");
+        captureInput.placeholder = `🎙 Запись ${m}:${s} — нажми ещё раз, чтобы отправить`;
+      }, 1000);
+      haptic("medium");
+      mediaRecorder.start();
+    } catch (err) {
+      stopMediaTracks();
+      micBtn.classList.remove("recording");
+      captureInput.placeholder = defaultPlaceholder;
+      showToast("Нет доступа к микрофону");
+    }
+    return;
+  }
+
+  if (SpeechRec) {
+    if (speechActive && speechRec) {
+      speechRec.stop();
+      return;
+    }
+    speechRec = new SpeechRec();
+    speechRec.lang = "ru-RU";
+    speechRec.interimResults = true;
+    speechRec.continuous = false;
     const baseText = captureInput.value ? captureInput.value.trim() + " " : "";
 
-    recognition.onstart = () => {
-      isRecording = true;
+    speechRec.onstart = () => {
+      speechActive = true;
       micBtn.classList.add("recording");
       haptic("light");
     };
-    recognition.onresult = (event) => {
+    speechRec.onresult = (event) => {
       let transcript = "";
       for (let i = 0; i < event.results.length; i++) {
         transcript += event.results[i][0].transcript;
       }
       captureInput.value = baseText + transcript;
     };
-    recognition.onerror = () => {
-      isRecording = false;
+    speechRec.onerror = () => {
+      speechActive = false;
       micBtn.classList.remove("recording");
       captureInput.focus();
     };
-    recognition.onend = () => {
-      isRecording = false;
+    speechRec.onend = () => {
+      speechActive = false;
       micBtn.classList.remove("recording");
       captureInput.focus();
     };
     try {
-      recognition.start();
+      speechRec.start();
     } catch (_) {
-      isRecording = false;
+      speechActive = false;
       micBtn.classList.remove("recording");
     }
-  });
-}
+    return;
+  }
+
+  openVoiceModal();
+});
 
 document.getElementById("main-content").addEventListener("click", async (e) => {
   const viewBtn = e.target.closest("[data-inbox-view]");
@@ -1391,6 +1739,17 @@ document.getElementById("main-content").addEventListener("click", async (e) => {
     if (act === "edit-schedule") {
       openScheduleModal(id, false);
     }
+    if (act === "start-focus") {
+      const task = state.tasks.find((t) => t.id === id);
+      if (task) {
+        startTimer({
+          mode: "focus",
+          minutes: task.duration_min || 60,
+          title: task.title,
+          taskId: task.id,
+        });
+      }
+    }
     if (act === "open-cal") {
       openCalendarModal(id);
     }
@@ -1417,7 +1776,7 @@ document.getElementById("main-content").addEventListener("click", async (e) => {
   }
 
   if (e.target.closest("#home-screen-btn")) {
-    addToHomeScreen();
+    openHomeScreenModal();
   }
 
   if (e.target.closest("#dismiss-hs-btn")) {
@@ -1458,8 +1817,32 @@ document.getElementById("theme-toggle").addEventListener("click", () => {
   syncThemeUI();
 });
 
-document.getElementById("profile-btn").addEventListener("click", () => {
-  addToHomeScreen();
+document.getElementById("voice-cfg-btn").addEventListener("click", () => {
+  haptic("light");
+  openVoiceModal();
+});
+
+document.getElementById("install-top-btn").addEventListener("click", () => {
+  openHomeScreenModal();
+});
+
+/* Focus Bar Controls */
+document.getElementById("focus-done-btn").addEventListener("click", () => {
+  const t = getSavedTimer();
+  clearTimerStorage();
+  if (t?.mode === "focus" && t.taskId) {
+    const task = state.tasks.find((item) => item.id === t.taskId);
+    if (task && !task.is_done) {
+      toggleDone(task.id, false);
+    }
+  } else {
+    showToast("Отдых завершён, можно к делам!");
+  }
+});
+
+document.getElementById("focus-stop-btn").addEventListener("click", () => {
+  haptic("light");
+  clearTimerStorage();
 });
 
 /* Schedule Modal Events */
@@ -1571,8 +1954,83 @@ document.getElementById("reward-modal").addEventListener("click", (e) => {
     document.getElementById("reward-modal").classList.add("hidden");
   }
 });
+document.getElementById("reward-start-break-btn").addEventListener("click", () => {
+  document.getElementById("reward-modal").classList.add("hidden");
+  startTimer({
+    mode: "break",
+    minutes: 20,
+    title: state.lastRewardPrize || "Отдых без соцсетей",
+    taskId: null,
+  });
+});
+
 document.getElementById("reward-close-btn").addEventListener("click", () => {
   document.getElementById("reward-modal").classList.add("hidden");
+});
+
+/* Home Screen Modal Events */
+document.getElementById("homescreen-modal").addEventListener("click", (e) => {
+  if (e.target.id === "homescreen-modal") {
+    document.getElementById("homescreen-modal").classList.add("hidden");
+  }
+});
+document.getElementById("hs-copy-url-btn").addEventListener("click", async () => {
+  haptic("light");
+  try {
+    await navigator.clipboard.writeText(APP_PUBLIC_URL);
+    showToast("Ссылка скопирована!");
+  } catch (_) {
+    showToast(APP_PUBLIC_URL);
+  }
+});
+document.getElementById("hs-open-botfather-btn").addEventListener("click", () => {
+  const url = "https://t.me/BotFather";
+  if (tg?.openTelegramLink) tg.openTelegramLink(url);
+  else window.open(url, "_blank");
+});
+document.getElementById("hs-open-safari-btn").addEventListener("click", () => {
+  if (tg?.openLink) tg.openLink(APP_PUBLIC_URL);
+  else window.open(APP_PUBLIC_URL, "_blank");
+});
+document.getElementById("hs-close-btn").addEventListener("click", () => {
+  document.getElementById("homescreen-modal").classList.add("hidden");
+});
+
+/* Voice Modal Events */
+document.getElementById("voice-modal").addEventListener("click", (e) => {
+  if (e.target.id === "voice-modal") {
+    document.getElementById("voice-modal").classList.add("hidden");
+  }
+});
+document.getElementById("voice-get-key-btn").addEventListener("click", () => {
+  const url = "https://aistudio.google.com/apikey";
+  if (tg?.openLink) tg.openLink(url);
+  else window.open(url, "_blank");
+});
+document.getElementById("voice-cancel-btn").addEventListener("click", () => {
+  document.getElementById("voice-modal").classList.add("hidden");
+});
+document.getElementById("voice-save-btn").addEventListener("click", () => {
+  const val = document.getElementById("voice-key-input").value.trim();
+  state.aiKey = val;
+  try {
+    localStorage.setItem(AI_KEY_LOCAL, val);
+  } catch (_) {}
+  storage.set("korobka_ai_key", val).catch(() => {});
+  syncVoiceBadge();
+  document.getElementById("voice-modal").classList.add("hidden");
+  showToast(val ? "Умный голосовой ввод включён!" : "Ключ очищен");
+});
+document.getElementById("voice-clear-btn").addEventListener("click", () => {
+  state.aiKey = "";
+  document.getElementById("voice-key-input").value = "";
+  try {
+    localStorage.removeItem(AI_KEY_LOCAL);
+  } catch (_) {}
+  storage.set("korobka_ai_key", "").catch(() => {});
+  syncVoiceBadge();
+  document.getElementById("voice-modal").classList.add("hidden");
+  showToast("Ключ удалён");
 });
 
 document.addEventListener("keydown", (e) => {
@@ -1580,7 +2038,7 @@ document.addEventListener("keydown", (e) => {
   state.scheduleDraft.taskId = null;
   state.delegateTaskId = null;
   state.calendarTaskId = null;
-  ["schedule-modal", "delegate-modal", "calendar-modal", "reward-modal"].forEach((id) => {
+  ["schedule-modal", "delegate-modal", "calendar-modal", "reward-modal", "homescreen-modal", "voice-modal"].forEach((id) => {
     document.getElementById(id).classList.add("hidden");
   });
 });
@@ -1589,6 +2047,25 @@ if (localStorage.getItem("korobka_theme") === "light") {
   document.body.classList.add("light");
 }
 syncThemeUI();
+syncVoiceBadge();
+
+if (getSavedTimer()) {
+  tickTimer();
+  timerInterval = setInterval(tickTimer, 1000);
+}
+
+storage
+  .get("korobka_ai_key")
+  .then((k) => {
+    if (k) {
+      state.aiKey = k;
+      try {
+        localStorage.setItem(AI_KEY_LOCAL, k);
+      } catch (_) {}
+      syncVoiceBadge();
+    }
+  })
+  .catch(() => {});
 
 loadTasksFromStore()
   .then((tasks) => {

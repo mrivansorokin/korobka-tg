@@ -54,14 +54,6 @@
       <div class="focus-bar-track"><div class="focus-bar-fill" id="focus-bar-fill"></div></div>
     </div>
 
-    <div class="priority-alert hidden" id="priority-alert">
-      <div class="priority-alert-left" id="priority-alert-jump">
-        <span class="priority-beacon"></span>
-        <div class="priority-alert-text" id="priority-alert-text"></div>
-      </div>
-      <button type="button" class="priority-alert-close" id="priority-alert-close" aria-label="Скрыть">×</button>
-    </div>
-
     <main class="main-content" id="main-content"></main>
 
     <form class="capture-bar" id="capture-form" autocomplete="off">
@@ -213,16 +205,65 @@
   <div class="modal-backdrop hidden" id="reward-modal">
     <div class="modal-sheet modal-sheet-rel">
       <div class="confetti-stage" id="confetti-stage"></div>
-      <div class="modal-title">🎉 Дело закрыто!</div>
+      <div class="modal-title">🎉 Готово</div>
       <p class="modal-sub" id="reward-modal-task"></p>
       <div class="reward-celebrate-box">
-        <div class="reward-celebrate-label">Твоё поощрение сейчас</div>
+        <div class="reward-celebrate-label">Приятная пауза</div>
         <div class="reward-celebrate-prize" id="reward-modal-prize"></div>
       </div>
-      <div class="mindful-note">📵 15–20 минут без соцсетей и новостей. Дай голове настоящий отдых.</div>
+      <div class="mindful-note">Без соцсетей — дай голове отдохнуть.</div>
       <div class="modal-stack">
-        <button type="button" class="btn btn-orange full-width" id="reward-start-break-btn">⏱ Запустить 20 мин отдыха</button>
-        <button type="button" class="btn btn-dark full-width" id="reward-close-btn">Просто закрыть</button>
+        <button type="button" class="btn btn-orange full-width" id="reward-start-break-btn">⏱ Отдых 20 мин</button>
+        <button type="button" class="btn btn-dark full-width" id="reward-close-btn">Закрыть</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Task Detail Sheet ("Провалиться внутрь дела") -->
+  <div class="modal-backdrop hidden" id="task-detail-modal">
+    <div class="modal-sheet modal-sheet-lg">
+      <div class="detail-top-row">
+        <input type="text" id="detail-title-input" class="detail-title-input" maxlength="300" placeholder="Название дела..." />
+        <button type="button" class="circle-prio" id="detail-prio-btn" title="Приоритет"></button>
+      </div>
+
+      <div class="detail-quick-row">
+        <button type="button" class="btn btn-dark btn-xs" id="detail-focus-btn">▶ Фокус</button>
+        <button type="button" class="btn btn-dark btn-xs" id="detail-cal-btn">📅 В календарь</button>
+        <button type="button" class="btn btn-dark btn-xs" id="detail-done-btn">✓ Выполнить</button>
+      </div>
+
+      <div class="field-label">Куда</div>
+      <div class="chip-row" id="detail-bucket-chips"></div>
+
+      <div class="hidden" id="detail-delegate-box">
+        <div class="detail-delegate-row">
+          <input type="text" id="detail-assignee-input" class="date-input" placeholder="Кому поручить?" maxlength="80" style="margin-bottom:0;" />
+          <button type="button" class="btn btn-cream btn-xs" id="detail-share-tg-btn">📤 В ТГ</button>
+        </div>
+      </div>
+
+      <div id="detail-time-box">
+        <div class="field-label">Время и интервал</div>
+        <div class="detail-time-row">
+          <input type="time" id="detail-time-input" class="date-input" style="margin-bottom:0;" />
+          <input type="date" id="detail-date-input" class="date-input" style="margin-bottom:0;" />
+        </div>
+        <div class="chip-row" id="detail-duration-chips" style="margin-top:8px;"></div>
+      </div>
+
+      <button type="button" class="drawer-toggle detail-reward-toggle" id="detail-reward-toggle">
+        <span id="detail-reward-summary">🎁 Поощрение</span>
+        <span class="drawer-chevron" id="detail-reward-chev">▸</span>
+      </button>
+      <div class="hidden" id="detail-reward-box">
+        <div class="chip-row" id="detail-reward-chips" style="margin-top:8px;"></div>
+        <input type="text" id="detail-reward-input" class="date-input" placeholder="Или своё приятное дело..." maxlength="120" />
+      </div>
+
+      <div class="detail-footer">
+        <button type="button" class="btn btn-trash btn-xs" id="detail-delete-btn">Удалить</button>
+        <button type="button" class="btn btn-orange" id="detail-save-btn">Готово</button>
       </div>
     </div>
   </div>

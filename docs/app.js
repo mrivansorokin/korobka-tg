@@ -76,10 +76,6 @@ function normalizeTask(t) {
     duration_min: Number(t.duration_min) || 60,
     reward: t.reward ?? null,
     trash_reason: t.trash_reason ?? null,
-    media_url: t.media_url ?? null,
-    media_type: t.media_type ?? null,
-    media_thumb: t.media_thumb ?? null,
-    expires_at: t.expires_at ?? null,
   };
 }
 
@@ -106,10 +102,6 @@ function rolloverTasks(tasks) {
       t.bucket = "today";
       t.due_date = todayIso;
       if (!t.reward) t.reward = randomReward();
-      changed = true;
-    } else if (t.bucket === "watch_week" && t.expires_at && t.expires_at < todayIso) {
-      t.bucket = "trash";
-      t.trash_reason = "expired_media";
       changed = true;
     }
   }
@@ -249,7 +241,6 @@ const BUCKET_LABELS = {
   soon: "2–3 дня",
   tomorrow: "Завтра",
   week: "На этой неделе",
-  watch_week: "Посмотреть (7 дн.)",
   next_week: "Следующая неделя",
   postponed: "Можно перенести",
   delegated: "Поручено",
@@ -424,100 +415,9 @@ function sortActiveFirst(list) {
   return [...list].sort((a, b) => Number(a.is_done) - Number(b.is_done));
 }
 
-function parseInputItem(rawItem) {
-  const text = String(rawItem || "").trim();
-  const match = text.match(/https?:\/\/[^\s]+/i);
-  if (!match) {
-    return {
-      title: text,
-      media_url: null,
-      media_type: null,
-      media_thumb: null,
-      hasCustomTitle: true,
-    };
-  }
-
-  const url = match[0];
-  const note = text.replace(url, "").replace(/\s+/g, " ").trim();
-  let media_type = "link";
-  let media_thumb = null;
-  let defaultTitle = "Сохранённая ссылка";
-
-  const ytMatch = url.match(
-    /(?:youtube\.com\/(?:watch\?v=|shorts\/|live\/)|youtu\.be\/)([A-Za-z0-9_-]{6,})/i
-  );
-  if (ytMatch) {
-    media_type = "youtube";
-    media_thumb = `https://i.ytimg.com/vi/${ytMatch[1]}/hqdefault.jpg`;
-    defaultTitle = "Видео YouTube";
-  } else if (/instagram\.com\/(?:reel|reels|p|tv)\//i.test(url)) {
-    media_type = "instagram";
-    defaultTitle = "Instagram Reels";
-  } else if (/tiktok\.com\//i.test(url)) {
-    media_type = "tiktok";
-    defaultTitle = "Видео TikTok";
-  } else if (/(?:t\.me|telegram\.me)\//i.test(url)) {
-    media_type = "telegram";
-    defaultTitle = "Пост в Telegram";
-  } else {
-    try {
-      const host = new URL(url).hostname.replace(/^www\./, "");
-      defaultTitle = `Ссылка · ${host}`;
-    } catch (_) {}
-  }
-
-  return {
-    title: note || defaultTitle,
-    media_url: url,
-    media_type,
-    media_thumb,
-    hasCustomTitle: Boolean(note),
-  };
-}
-
-function mediaBadgeLabel(mediaType) {
-  if (mediaType === "youtube") return "🎬 YouTube";
-  if (mediaType === "instagram") return "📸 Reels / Insta";
-  if (mediaType === "tiktok") return "🎵 TikTok";
-  if (mediaType === "telegram") return "✈️ Telegram";
-  return "🔗 Ссылка";
-}
-
-function openMediaUrl(url) {
-  if (!url) return;
-  haptic("light");
-  if (/^https?:\/\/(?:t\.me|telegram\.me)\//i.test(url) && tg?.openTelegramLink) {
-    tg.openTelegramLink(url);
-  } else if (tg?.openLink) {
-    tg.openLink(url);
-  } else {
-    window.open(url, "_blank");
-  }
-}
-
-async function enrichYoutubeTitle(taskId, url) {
-  try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 4000);
-    const resp = await fetch(
-      `https://www.youtube.com/oembed?url=${encodeURIComponent(url)}&format=json`,
-      { signal: ctrl.signal }
-    );
-    clearTimeout(timer);
-    if (!resp.ok) return;
-    const data = await resp.json();
-    const task = state.tasks.find((t) => t.id === taskId);
-    if (task && data?.title && task.title === "Видео YouTube") {
-      task.title = String(data.title).trim();
-      render();
-      persistTasks();
-    }
-  } catch (_) {}
-}
-
 async function addTask(rawInput) {
   const parts = String(rawInput || "")
-    .split(/\n+|;\s+/)
+    .split(/[\n;]+/)
     .map((s) => s.trim())
     .filter(Boolean);
   if (parts.length === 0) return;
@@ -525,33 +425,19 @@ async function addTask(rawInput) {
   haptic("medium");
   const nowIso = new Date().toISOString();
   let idCounter = nextId();
-  const toEnrich = [];
-
-  for (const part of parts) {
-    const parsed = parseInputItem(part);
-    if (!parsed.title) continue;
-    const task = normalizeTask({
-      id: idCounter++,
-      title: parsed.title,
-      bucket: "inbox",
-      media_url: parsed.media_url,
-      media_type: parsed.media_type,
-      media_thumb: parsed.media_thumb,
-      created_at: nowIso,
-    });
-    state.tasks.push(task);
-    if (task.media_type === "youtube" && !parsed.hasCustomTitle && task.media_url) {
-      toEnrich.push({ id: task.id, url: task.media_url });
-    }
+  for (const title of parts) {
+    state.tasks.push(
+      normalizeTask({
+        id: idCounter++,
+        title,
+        bucket: "inbox",
+        created_at: nowIso,
+      })
+    );
   }
-
   render();
   persistTasks();
   showToast(parts.length === 1 ? "В коробке" : `Добавлено в коробку: ${parts.length}`);
-
-  for (const item of toEnrich) {
-    enrichYoutubeTitle(item.id, item.url);
-  }
 }
 
 async function triageTask(taskId, bucket, opts = {}, allowUndo = true) {
@@ -577,8 +463,6 @@ async function triageTask(taskId, bucket, opts = {}, allowUndo = true) {
   if (opts.start_time !== undefined) task.start_time = opts.start_time;
   if (opts.duration_min !== undefined) task.duration_min = opts.duration_min;
   if (opts.reward !== undefined) task.reward = opts.reward;
-  if (opts.expires_at !== undefined) task.expires_at = opts.expires_at;
-  else if (bucket !== "watch_week") task.expires_at = null;
 
   if (bucket === "inbox") {
     task.start_time = null;
@@ -591,11 +475,7 @@ async function triageTask(taskId, bucket, opts = {}, allowUndo = true) {
 
   let msg = `→ ${bucket === "date" ? formatDateRu(resolvedDue) : BUCKET_LABELS[bucket]}`;
   if (bucket === "trash") {
-    if (opts.trash_reason === "long_term") msg = "Долгий срок — вычеркнуто";
-    else if (opts.trash_reason === "media_junk") msg = "Хлам убран";
-    else msg = "Убрано: не важно";
-  } else if (bucket === "watch_week") {
-    msg = "На 7 дней (потом сгорит само)";
+    msg = opts.trash_reason === "long_term" ? "Долгий срок — вычеркнуто" : "Убрано: не важно";
   } else if (bucket === "delegated") {
     msg = task.assignee ? `→ Поручено: ${task.assignee}` : "→ Поручено другому";
   }
@@ -1029,48 +909,30 @@ function renderTaskRow(task, options = {}) {
         : BUCKET_LABELS[task.bucket] || "";
 
   let actionsHtml = "";
-  const openBtn = task.media_url
-    ? `<button class="task-row-action" data-action="open-media" data-id="${task.id}" title="Открыть ссылку">↗</button>`
-    : "";
-
   if (actionType === "pick-inbox") {
-    actionsHtml = `${openBtn}<button class="task-row-action" data-action="pick-inbox" data-id="${task.id}">Разобрать</button>`;
-  } else if (actionType === "watch_week") {
-    actionsHtml = `
-      ${openBtn}
-      <button class="task-row-action" data-media-triage="watch-today" data-id="${task.id}">На сегодня</button>
-      <button class="task-row-action" data-media-triage="media-junk" data-id="${task.id}" title="Убрать хлам">🗑</button>
-    `;
+    actionsHtml = `<button class="task-row-action" data-action="pick-inbox" data-id="${task.id}">Разобрать</button>`;
   } else if (actionType === "soon") {
     actionsHtml = `
-      ${openBtn}
       <button class="task-row-action" data-step="schedule-today" data-id="${task.id}">На сегодня</button>
       <button class="task-row-action" data-action="open-cal" data-id="${task.id}" title="В календарь">📅</button>
     `;
   } else if (actionType === "week") {
     actionsHtml = `
-      ${openBtn}
       <button class="task-row-action" data-step="schedule-today" data-id="${task.id}">На сегодня</button>
       <button class="task-row-action" data-action="to-inbox" data-id="${task.id}" title="Вернуть в коробку">↩</button>
     `;
   } else if (actionType === "postponed") {
     actionsHtml = `
-      ${openBtn}
       <button class="task-row-action" data-step="schedule-today" data-id="${task.id}">На сегодня</button>
       <button class="task-row-action" data-triage="long_term" data-id="${task.id}">Вычеркнуть</button>
     `;
   } else if (actionType === "delegated") {
     actionsHtml = `
-      ${openBtn}
       <button class="task-row-action" data-action="share-delegated" data-id="${task.id}" title="Напомнить в ТГ">📤</button>
       <button class="task-row-action" data-action="to-inbox" data-id="${task.id}">↩</button>
     `;
-  } else if (actionType === "to-inbox") {
-    actionsHtml = `${openBtn}${
-      task.bucket !== "inbox"
-        ? `<button class="task-row-action" data-action="to-inbox" data-id="${task.id}">В коробку</button>`
-        : ""
-    }`;
+  } else if (actionType === "to-inbox" && task.bucket !== "inbox") {
+    actionsHtml = `<button class="task-row-action" data-action="to-inbox" data-id="${task.id}">В коробку</button>`;
   }
 
   return `
@@ -1137,25 +999,6 @@ function renderInbox() {
 
   const isEditing = state.editingTaskId === current.id;
   const isChecked = state.completingId === current.id;
-  const isMedia = Boolean(current.media_url);
-
-  const mediaPreviewHtml = isMedia
-    ? `
-      <div class="media-preview">
-        ${
-          current.media_thumb
-            ? `<div class="media-thumb-wrap" data-action="open-media" data-id="${current.id}">
-                 <img class="media-thumb" src="${escapeHtml(current.media_thumb)}" alt="" onerror="this.parentElement.style.display='none'" />
-               </div>`
-            : ""
-        }
-        <div class="media-bar">
-          <span class="media-tag">${mediaBadgeLabel(current.media_type)}</span>
-          <button type="button" class="media-open-btn" data-action="open-media" data-id="${current.id}">↗ Открыть</button>
-        </div>
-      </div>
-    `
-    : "";
 
   const stepHeader =
     state.triageStep === 2
@@ -1165,13 +1008,21 @@ function renderInbox() {
           <button class="back-step-btn" data-step="back">← Назад</button>
         </div>
       `
-      : isMedia
-        ? `<div class="triage-meta"><span class="num">01</span>СОХРАНЁНКА · АНТИ-ХЛАМ</div>`
-        : `<div class="triage-meta"><span class="num">01</span>КАТЕГОРИЯ ДЕЛА</div>`;
+      : `<div class="triage-meta"><span class="num">01</span>КАТЕГОРИЯ ДЕЛА</div>`;
 
   const stepButtons =
-    state.triageStep === 2
+    state.triageStep === 1
       ? `
+        <div class="triage-stack">
+          <button class="btn btn-orange full-width" data-step="only-me">Важно · могу сделать только я</button>
+          <button class="btn btn-cream full-width" data-step="delegate" data-id="${current.id}">Важно · сделает кто-то другой</button>
+          <div class="triage-row-2">
+            <button class="btn btn-dark" data-triage="postponed" data-id="${current.id}">Можно перенести</button>
+            <button class="btn btn-dark" data-triage="not_important" data-id="${current.id}">Не важно</button>
+          </div>
+        </div>
+      `
+      : `
         <div class="triage-stack">
           <button class="btn btn-orange full-width" data-step="schedule-today" data-id="${current.id}">Сделать сегодня</button>
           <div class="triage-row-2">
@@ -1180,28 +1031,7 @@ function renderInbox() {
           </div>
           <button class="btn btn-trash full-width" data-triage="long_term" data-id="${current.id}">Недели или месяцы — вычеркнуть</button>
         </div>
-      `
-      : isMedia
-        ? `
-          <div class="triage-stack">
-            <button class="btn btn-orange full-width" data-media-triage="watch-today" data-id="${current.id}">🎬 Посмотреть сегодня (слот 20 мин)</button>
-            <button class="btn btn-cream full-width" data-media-triage="watch-week" data-id="${current.id}">⏳ На неделю (сгорит через 7 дней)</button>
-            <div class="triage-row-2">
-              <button class="btn btn-dark" data-step="only-me">📌 Внедрить как дело</button>
-              <button class="btn btn-dark" data-media-triage="media-junk" data-id="${current.id}">🗑 Хлам</button>
-            </div>
-          </div>
-        `
-        : `
-          <div class="triage-stack">
-            <button class="btn btn-orange full-width" data-step="only-me">Важно · могу сделать только я</button>
-            <button class="btn btn-cream full-width" data-step="delegate" data-id="${current.id}">Важно · сделает кто-то другой</button>
-            <div class="triage-row-2">
-              <button class="btn btn-dark" data-triage="postponed" data-id="${current.id}">Можно перенести</button>
-              <button class="btn btn-dark" data-triage="not_important" data-id="${current.id}">Не важно</button>
-            </div>
-          </div>
-        `;
+      `;
 
   return `
     ${toolbar}
@@ -1226,7 +1056,6 @@ function renderInbox() {
             </svg>
           </button>
         </div>
-        ${mediaPreviewHtml}
         <div class="step-anim">
           ${stepButtons}
         </div>
@@ -1314,11 +1143,6 @@ function renderTimelineCard(task) {
           ${intervalLabel}
         </button>
         <div class="timeline-actions">
-          ${
-            task.media_url
-              ? `<button class="task-row-action" data-action="open-media" data-id="${task.id}" title="Открыть видео / ссылку">↗</button>`
-              : ""
-          }
           ${
             !task.is_done
               ? `<button class="task-row-action" data-action="start-focus" data-id="${task.id}" title="Запустить таймер фокуса">▶</button>`
@@ -1446,7 +1270,6 @@ function renderWeek() {
   const week = sortActiveFirst(
     state.tasks.filter((t) => t.bucket === "week" || t.bucket === "next_week")
   );
-  const watchWeek = sortActiveFirst(state.tasks.filter((t) => t.bucket === "watch_week"));
   const postponed = sortActiveFirst(state.tasks.filter((t) => t.bucket === "postponed"));
   const dated = sortActiveFirst(
     state.tasks
@@ -1461,26 +1284,6 @@ function renderWeek() {
         week.length
           ? week.map((t) => renderTaskRow(t, { showSub: false, actionType: "week" })).join("")
           : `<div class="empty-card" style="padding:18px;"><p class="empty-sub">На неделю пока ничего не вынесено.</p></div>`
-      }
-    </div>
-
-    <div class="section-label" style="margin-top:20px;">🎬 Посмотреть · сгорит через 7 дней (${watchWeek.filter((t) => !t.is_done).length})</div>
-    <div class="task-list">
-      ${
-        watchWeek.length
-          ? watchWeek
-              .map((t) => {
-                const daysLeft = t.expires_at
-                  ? Math.max(0, Math.ceil((new Date(`${t.expires_at}T23:59:59`) - new Date()) / 86400000))
-                  : 7;
-                return renderTaskRow(t, {
-                  showSub: true,
-                  customSub: `${mediaBadgeLabel(t.media_type)} · осталось ${daysLeft} дн.`,
-                  actionType: "watch_week",
-                });
-              })
-              .join("")
-          : `<div class="empty-card" style="padding:18px;"><p class="empty-sub">Сохранённых видео пока нет — не копится хлам.</p></div>`
       }
     </div>
 
@@ -1561,10 +1364,7 @@ function renderStats() {
               .map((t) => {
                 let customSub = null;
                 if (t.bucket === "trash") {
-                  if (t.trash_reason === "long_term") customSub = "Недели / месяцы";
-                  else if (t.trash_reason === "media_junk") customSub = "Хлам из сохранёнок";
-                  else if (t.trash_reason === "expired_media") customSub = "Сгорело за 7 дней";
-                  else customSub = "Не важно";
+                  customSub = t.trash_reason === "long_term" ? "Недели / месяцы" : "Не важно";
                 } else if (t.bucket === "delegated") {
                   customSub = t.assignee ? `👤 ${t.assignee}` : "👤 Поручено";
                 }
@@ -1900,25 +1700,6 @@ document.getElementById("main-content").addEventListener("click", async (e) => {
     return;
   }
 
-  const mediaBtn = e.target.closest("[data-media-triage]");
-  if (mediaBtn) {
-    const id = Number(mediaBtn.dataset.id);
-    const kind = mediaBtn.dataset.mediaTriage;
-    if (kind === "watch-today") {
-      await triageTask(id, "today", {
-        category: "only_me",
-        start_time: nextSuggestedStartTime(),
-        duration_min: 20,
-        reward: "😌 Закрыть глаза на 5 мин без экрана",
-      });
-    } else if (kind === "watch-week") {
-      await triageTask(id, "watch_week", { expires_at: getLocalIsoDate(7) });
-    } else if (kind === "media-junk") {
-      await triageTask(id, "trash", { category: "not_important", trash_reason: "media_junk" });
-    }
-    return;
-  }
-
   const triageBtn = e.target.closest("[data-triage]");
   if (triageBtn) {
     const id = Number(triageBtn.dataset.id);
@@ -1968,10 +1749,6 @@ document.getElementById("main-content").addEventListener("click", async (e) => {
           taskId: task.id,
         });
       }
-    }
-    if (act === "open-media") {
-      const task = state.tasks.find((t) => t.id === id);
-      if (task?.media_url) openMediaUrl(task.media_url);
     }
     if (act === "open-cal") {
       openCalendarModal(id);

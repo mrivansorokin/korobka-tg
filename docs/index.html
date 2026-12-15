@@ -92,15 +92,86 @@
     </nav>
   </div>
 
-  <div class="modal-backdrop hidden" id="date-modal">
-    <div class="modal-sheet">
-      <div class="modal-title">Выбери день</div>
-      <p class="modal-sub" id="date-modal-task"></p>
-      <input type="date" id="date-picker-input" class="date-input" />
-      <div class="modal-actions">
-        <button type="button" class="btn btn-dark" id="date-cancel-btn">Отмена</button>
-        <button type="button" class="btn btn-orange" id="date-confirm-btn">Поставить</button>
+  <!-- Schedule / Daily Planner Modal -->
+  <div class="modal-backdrop hidden" id="schedule-modal">
+    <div class="modal-sheet modal-sheet-lg">
+      <div class="modal-title">В ежедневник</div>
+      <p class="modal-sub" id="sched-task-title"></p>
+
+      <div class="field-label">День</div>
+      <input type="date" id="sched-date-input" class="date-input" />
+
+      <div class="field-label">Время старта и длительность</div>
+      <div class="time-row">
+        <input type="time" id="sched-time-input" class="date-input time-input" />
+        <div class="chip-row" id="sched-duration-chips"></div>
       </div>
+      <div class="chip-row" id="sched-time-chips"></div>
+
+      <div class="field-label">Поощрение и отдых после дела</div>
+      <div class="chip-row" id="sched-reward-chips"></div>
+      <input
+        type="text"
+        id="sched-reward-input"
+        class="date-input"
+        placeholder="Или своё приятное дело..."
+        maxlength="120"
+      />
+      <div class="mindful-note">📵 Без соцсетей и ленты — не перегружай мозг</div>
+
+      <div class="modal-actions modal-actions-3">
+        <button type="button" class="btn btn-dark" id="sched-cancel-btn">Отмена</button>
+        <button type="button" class="btn btn-orange" id="sched-save-btn">В ежедневник</button>
+        <button type="button" class="btn btn-cream" id="sched-cal-btn">📅 + В календарь</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Delegate Modal -->
+  <div class="modal-backdrop hidden" id="delegate-modal">
+    <div class="modal-sheet">
+      <div class="modal-title">Поручить другому</div>
+      <p class="modal-sub" id="delegate-task-title"></p>
+      <input
+        type="text"
+        id="delegate-who-input"
+        class="date-input"
+        placeholder="Кому поручить? (имя или @ник)"
+        maxlength="80"
+      />
+      <div class="modal-actions modal-actions-3">
+        <button type="button" class="btn btn-dark" id="delegate-cancel-btn">Отмена</button>
+        <button type="button" class="btn btn-orange" id="delegate-save-btn">Сохранить</button>
+        <button type="button" class="btn btn-cream" id="delegate-share-btn">📤 Отправить в ТГ</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Calendar Export Modal -->
+  <div class="modal-backdrop hidden" id="calendar-modal">
+    <div class="modal-sheet">
+      <div class="modal-title">Добавить в календарь</div>
+      <p class="modal-sub" id="cal-task-title"></p>
+      <div class="cal-when-box" id="cal-task-when"></div>
+      <div class="modal-stack">
+        <button type="button" class="btn btn-orange" id="cal-ics-btn">📱 Календарь iPhone / Apple (.ics)</button>
+        <button type="button" class="btn btn-dark" id="cal-google-btn">🗓 Google Календарь</button>
+        <button type="button" class="btn btn-trash" id="cal-close-btn">Готово</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Reward Celebration Modal -->
+  <div class="modal-backdrop hidden" id="reward-modal">
+    <div class="modal-sheet">
+      <div class="modal-title">🎉 Дело закрыто!</div>
+      <p class="modal-sub" id="reward-modal-task"></p>
+      <div class="reward-celebrate-box">
+        <div class="reward-celebrate-label">Твоё поощрение сейчас</div>
+        <div class="reward-celebrate-prize" id="reward-modal-prize"></div>
+      </div>
+      <div class="mindful-note">📵 15–20 минут без соцсетей и новостей. Дай голове настоящий отдых.</div>
+      <button type="button" class="btn btn-orange full-width" id="reward-close-btn">Кайф, иду отдыхать</button>
     </div>
   </div>
 

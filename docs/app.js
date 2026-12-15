@@ -266,6 +266,7 @@ const ICONS = {
   flame: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"></path></svg>`,
   trash: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path></svg>`,
   refresh: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>`,
+  congrats: `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>`,
 };
 
 function haptic(type = "light") {
@@ -293,10 +294,20 @@ function getStats() {
   };
 }
 
-function showToast(msg, onUndo = null) {
+function showToast(msg, onUndo = null, options = {}) {
   const el = document.getElementById("toast");
   el.innerHTML = "";
+  el.classList.toggle("toast-congrats", Boolean(options.congrats));
+
+  if (options.congrats) {
+    const icon = document.createElement("span");
+    icon.className = "toast-congrats-icon";
+    icon.innerHTML = ICONS.congrats;
+    el.appendChild(icon);
+  }
+
   const span = document.createElement("span");
+  span.className = "toast-text";
   span.textContent = msg;
   el.appendChild(span);
 
@@ -314,7 +325,8 @@ function showToast(msg, onUndo = null) {
 
   el.classList.remove("hidden");
   clearTimeout(showToast._timer);
-  showToast._timer = setTimeout(() => el.classList.add("hidden"), onUndo ? 3500 : 2100);
+  const timeoutMs = options.congrats ? 3800 : onUndo ? 3500 : 2100;
+  showToast._timer = setTimeout(() => el.classList.add("hidden"), timeoutMs);
 }
 
 function escapeHtml(str) {
@@ -600,6 +612,40 @@ function openRewardModal(task) {
   spawnConfetti();
 }
 
+function finalizeTaskCompletion(task, { fromInboxCard = false } = {}) {
+  state.completingId = null;
+  task.is_done = true;
+  task.done_at = `${getLocalIsoDate(0)}T${new Date().toTimeString().slice(0, 8)}`;
+  if (fromInboxCard) state.animateCardEntry = true;
+  render();
+  persistTasks();
+  try {
+    tg?.HapticFeedback?.notificationOccurred?.("success");
+  } catch (_) {}
+  if (task.bucket === "today") {
+    openRewardModal(task);
+  } else {
+    showToast(
+      "Поздравляем, вы выполнили очередное дело",
+      () => {
+        task.is_done = false;
+        task.done_at = null;
+        state.animateCardEntry = true;
+        render();
+        persistTasks();
+      },
+      { congrats: true }
+    );
+  }
+}
+
+function completeTaskBySwipe(taskId, fromInboxCard = false) {
+  const task = state.tasks.find((t) => t.id === taskId);
+  if (!task || task.is_done || task.bucket === "trash") return;
+  haptic("medium");
+  finalizeTaskCompletion(task, { fromInboxCard });
+}
+
 function toggleDone(taskId, fromInboxCard = false) {
   haptic("medium");
   const task = state.tasks.find((t) => t.id === taskId);
@@ -610,26 +656,7 @@ function toggleDone(taskId, fromInboxCard = false) {
     state.animateCardEntry = false;
     render();
     setTimeout(() => {
-      state.completingId = null;
-      task.is_done = true;
-      task.done_at = `${getLocalIsoDate(0)}T${new Date().toTimeString().slice(0, 8)}`;
-      if (fromInboxCard) state.animateCardEntry = true;
-      render();
-      persistTasks();
-      if (task.bucket === "today") {
-        try {
-          tg?.HapticFeedback?.notificationOccurred?.("success");
-        } catch (_) {}
-        openRewardModal(task);
-      } else {
-        showToast("Выполнено", () => {
-          task.is_done = false;
-          task.done_at = null;
-          state.animateCardEntry = true;
-          render();
-          persistTasks();
-        });
-      }
+      finalizeTaskCompletion(task, { fromInboxCard });
     }, 320);
     return;
   }
@@ -975,6 +1002,10 @@ function renderTaskRow(task, options = {}) {
 
   return `
     <div class="swipe-wrap" data-swipe-id="${task.id}">
+      <div class="swipe-done-bg" aria-hidden="true">
+        ${ICONS.congrats}
+        <span>Выполнено</span>
+      </div>
       <div class="swipe-delete-bg" data-action="swipe-delete" data-id="${task.id}">
         ${ICONS.trash}
         <span>Удалить</span>
@@ -1105,6 +1136,7 @@ function renderInbox() {
     <div class="inbox-stage">
       <div class="${cardClass}" id="triage-card" data-id="${current.id}">
         <div class="card-delete-pill" id="card-delete-pill">🗑 УДАЛИТЬ</div>
+        <div class="card-done-pill" id="card-done-pill">✓ ВЫПОЛНЕНО</div>
         <div class="triage-badge">
           <div class="triage-badge-count">${inbox.length}</div>
           <div class="triage-badge-label">РАЗБИРАЕМ</div>
@@ -1603,7 +1635,7 @@ function commitRenameModal() {
   }
 }
 
-/* Unified Swipe-Left-to-Delete + 420ms Long-Press Gesture Controller */
+/* Unified Bidirectional Swipe (Left: Delete, Right: Complete) + 420ms Long-Press Gesture Controller */
 let suppressClickUntil = 0;
 
 document.addEventListener(
@@ -1629,6 +1661,9 @@ function attachListAndCardGestures() {
   let swipeSurface = null;
   let triageCard = null;
   let deletePill = null;
+  let donePill = null;
+  let canSwipeComplete = false;
+  let wasOpenAtStart = false;
   let lockedHorizontal = false;
   let tracking = false;
 
@@ -1652,7 +1687,7 @@ function attachListAndCardGestures() {
     "touchstart",
     (e) => {
       if (e.touches.length !== 1) return;
-      if (e.target.closest("input, textarea, .swipe-delete-bg")) return;
+      if (e.target.closest("input, textarea, .swipe-delete-bg, .swipe-done-bg")) return;
 
       const touch = e.touches[0];
       startX = touch.clientX;
@@ -1668,10 +1703,15 @@ function attachListAndCardGestures() {
       }
 
       activeTaskId = Number(rowOrCard.dataset.id);
+      const taskObj = state.tasks.find((t) => t.id === activeTaskId);
+      canSwipeComplete = Boolean(taskObj && !taskObj.is_done && taskObj.bucket !== "trash");
+
       swipeWrap = e.target.closest(".swipe-wrap");
       swipeSurface = swipeWrap ? swipeWrap.querySelector(".swipe-surface") : null;
+      wasOpenAtStart = Boolean(swipeWrap && swipeWrap.classList.contains("swipe-open"));
       triageCard = !swipeWrap ? e.target.closest("#triage-card") : null;
       deletePill = triageCard ? document.getElementById("card-delete-pill") : null;
+      donePill = triageCard ? document.getElementById("card-done-pill") : null;
 
       closeOtherSwipes(swipeWrap);
 
@@ -1715,9 +1755,10 @@ function attachListAndCardGestures() {
           tracking = false;
           return;
         }
-        if (dx < -16 && Math.abs(dx) > Math.abs(dy) * 1.35) {
+        const canLockLeft = dx < -16;
+        const canLockRight = dx > 16 && (canSwipeComplete || wasOpenAtStart);
+        if ((canLockLeft || canLockRight) && Math.abs(dx) > Math.abs(dy) * 1.35) {
           lockedHorizontal = true;
-          if (swipeWrap) swipeWrap.classList.add("swiping-active");
           if (swipeSurface) swipeSurface.classList.add("dragging");
           if (triageCard) triageCard.classList.add("dragging");
         } else {
@@ -1726,14 +1767,22 @@ function attachListAndCardGestures() {
       }
 
       if (e.cancelable) e.preventDefault();
-      const clampedDx = Math.max(-145, Math.min(0, dx));
-      if (swipeSurface) {
+      const clampedDx = wasOpenAtStart
+        ? Math.max(-145, Math.min(0, -88 + dx))
+        : Math.max(-145, Math.min(canSwipeComplete ? 145 : 0, dx));
+
+      if (swipeSurface && swipeWrap) {
+        swipeWrap.classList.toggle("swiping-left", clampedDx < 0);
+        swipeWrap.classList.toggle("swiping-right", clampedDx > 0);
         swipeSurface.style.transform = `translate3d(${clampedDx}px, 0, 0)`;
       } else if (triageCard) {
-        const rot = Math.max(-6, clampedDx * 0.04);
+        const rot = Math.max(-6, Math.min(6, clampedDx * 0.04));
         triageCard.style.transform = `translate3d(${clampedDx}px, 0, 0) rotate(${rot}deg)`;
         if (deletePill) {
-          deletePill.style.opacity = String(Math.min(1, (-clampedDx - 30) / 55));
+          deletePill.style.opacity = clampedDx < 0 ? String(Math.min(1, (-clampedDx - 30) / 55)) : "0";
+        }
+        if (donePill) {
+          donePill.style.opacity = clampedDx > 0 ? String(Math.min(1, (clampedDx - 30) / 55)) : "0";
         }
       }
     },
@@ -1750,16 +1799,25 @@ function attachListAndCardGestures() {
     if (!wasHorizontal) return;
 
     suppressClickUntil = Date.now() + 260;
+    const finalX = wasOpenAtStart ? Math.max(-145, Math.min(0, -88 + dx)) : dx;
 
     if (swipeSurface && swipeWrap) {
       swipeSurface.classList.remove("dragging");
-      swipeWrap.classList.remove("swiping-active");
-      if (dx <= -95) {
+      swipeWrap.classList.remove("swiping-left", "swiping-right");
+
+      if (!wasOpenAtStart && canSwipeComplete && finalX >= 88) {
+        swipeWrap.classList.add("swiping-right");
+        swipeSurface.style.transform = "translate3d(105%, 0, 0)";
+        swipeSurface.style.opacity = "0";
+        const id = activeTaskId;
+        setTimeout(() => completeTaskBySwipe(id, false), 160);
+      } else if (finalX <= -95) {
+        swipeWrap.classList.add("swiping-left");
         swipeSurface.style.transform = "translate3d(-105%, 0, 0)";
         swipeSurface.style.opacity = "0";
         const id = activeTaskId;
         setTimeout(() => deleteOrTrashTask(id), 160);
-      } else if (dx <= -46) {
+      } else if (finalX <= -46) {
         swipeWrap.classList.add("swipe-open");
         swipeSurface.style.transform = "translate3d(-88px, 0, 0)";
       } else {
@@ -1768,7 +1826,13 @@ function attachListAndCardGestures() {
       }
     } else if (triageCard) {
       triageCard.classList.remove("dragging");
-      if (dx <= -95) {
+      if (canSwipeComplete && dx >= 88) {
+        triageCard.style.transition = "transform 0.16s ease, opacity 0.16s ease";
+        triageCard.style.transform = "translate3d(105%, 0, 0) rotate(8deg)";
+        triageCard.style.opacity = "0";
+        const id = activeTaskId;
+        setTimeout(() => completeTaskBySwipe(id, true), 160);
+      } else if (dx <= -95) {
         triageCard.style.transition = "transform 0.16s ease, opacity 0.16s ease";
         triageCard.style.transform = "translate3d(-105%, 0, 0) rotate(-8deg)";
         triageCard.style.opacity = "0";
@@ -1778,6 +1842,7 @@ function attachListAndCardGestures() {
         triageCard.style.transition = "transform 0.22s cubic-bezier(0.22, 1, 0.36, 1)";
         triageCard.style.transform = "";
         if (deletePill) deletePill.style.opacity = "0";
+        if (donePill) donePill.style.opacity = "0";
       }
     }
   };

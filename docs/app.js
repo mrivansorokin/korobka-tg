@@ -37,7 +37,20 @@ const storage = {
     localStorage.setItem(key, val);
     return Promise.resolve();
   },
+  remove(key) {
+    if (hasCloudStorage) {
+      return new Promise((resolve, reject) => {
+        tg.CloudStorage.removeItem(key, (err) => (err ? reject(err) : resolve()));
+      });
+    }
+    localStorage.removeItem(key);
+    return Promise.resolve();
+  },
 };
+
+const BACKUP_KEY = "korobka_backup_v1";
+let saveChain = Promise.resolve();
+let lastChunkCount = 0;
 
 function getLocalIsoDate(offsetDays = 0) {
   const d = new Date();
@@ -96,56 +109,97 @@ function rolloverTasks(tasks) {
 }
 
 async function loadTasksFromStore() {
-  const metaRaw = await storage.get("korobka_meta");
-  if (!metaRaw) {
-    const todayIso = getLocalIsoDate(0);
-    const now = new Date().toISOString();
-    const seeded = [
-      normalizeTask({ id: 1, title: "встреча с Артуром", bucket: "inbox", created_at: now }),
-      normalizeTask({ id: 2, title: "заказать кофе в зернах", bucket: "inbox", created_at: now }),
-      normalizeTask({ id: 3, title: "разобрать почту и счета", bucket: "inbox", created_at: now }),
-      normalizeTask({
-        id: 4,
-        title: "созвон по проекту",
-        bucket: "today",
-        category: "only_me",
-        due_date: todayIso,
-        start_time: "10:00",
-        duration_min: 60,
-        reward: PLEASANT_REWARDS[0],
-        created_at: now,
-      }),
-      normalizeTask({
-        id: 5,
-        title: "купить подарок на выходные",
-        bucket: "week",
-        category: "only_me",
-        created_at: now,
-      }),
-    ];
-    await saveTasksToStore(seeded);
-    return seeded;
+  try {
+    const metaRaw = await storage.get("korobka_meta");
+    if (!metaRaw) {
+      const backupRaw = localStorage.getItem(BACKUP_KEY);
+      if (backupRaw) {
+        const restored = JSON.parse(backupRaw).map(normalizeTask);
+        if (rolloverTasks(restored)) persistTasks();
+        return restored;
+      }
+      const todayIso = getLocalIsoDate(0);
+      const now = new Date().toISOString();
+      const seeded = [
+        normalizeTask({ id: 1, title: "встреча с Артуром", bucket: "inbox", created_at: now }),
+        normalizeTask({ id: 2, title: "заказать кофе в зернах", bucket: "inbox", created_at: now }),
+        normalizeTask({ id: 3, title: "разобрать почту и счета", bucket: "inbox", created_at: now }),
+        normalizeTask({
+          id: 4,
+          title: "созвон по проекту",
+          bucket: "today",
+          category: "only_me",
+          due_date: todayIso,
+          start_time: "10:00",
+          duration_min: 60,
+          reward: PLEASANT_REWARDS[0],
+          created_at: now,
+        }),
+        normalizeTask({
+          id: 5,
+          title: "купить подарок на выходные",
+          bucket: "week",
+          category: "only_me",
+          created_at: now,
+        }),
+      ];
+      await saveTasksToStore(seeded);
+      return seeded;
+    }
+    const meta = JSON.parse(metaRaw);
+    lastChunkCount = Number(meta.chunks) || 0;
+    const chunks = [];
+    for (let i = 0; i < lastChunkCount; i++) {
+      chunks.push(await storage.get(`korobka_c_${i}`));
+    }
+    const raw = chunks.join("");
+    const tasks = (raw ? JSON.parse(raw) : []).map(normalizeTask);
+    if (rolloverTasks(tasks)) {
+      persistTasks();
+    }
+    try {
+      localStorage.setItem(BACKUP_KEY, JSON.stringify(tasks));
+    } catch (_) {}
+    return tasks;
+  } catch (err) {
+    console.error("Cloud load failed, trying local backup:", err);
+    const backupRaw = localStorage.getItem(BACKUP_KEY);
+    if (backupRaw) {
+      const tasks = JSON.parse(backupRaw).map(normalizeTask);
+      if (rolloverTasks(tasks)) persistTasks();
+      return tasks;
+    }
+    throw err;
   }
-  const meta = JSON.parse(metaRaw);
-  const chunks = [];
-  for (let i = 0; i < meta.chunks; i++) {
-    chunks.push(await storage.get(`korobka_c_${i}`));
-  }
-  const raw = chunks.join("");
-  const tasks = (raw ? JSON.parse(raw) : []).map(normalizeTask);
-  if (rolloverTasks(tasks)) {
-    await saveTasksToStore(tasks);
-  }
-  return tasks;
 }
 
-async function saveTasksToStore(tasks) {
+function saveTasksToStore(tasks) {
   const json = JSON.stringify(tasks);
-  const count = Math.max(1, Math.ceil(json.length / CHUNK_SIZE));
-  for (let i = 0; i < count; i++) {
-    await storage.set(`korobka_c_${i}`, json.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE));
-  }
-  await storage.set("korobka_meta", JSON.stringify({ chunks: count, v: 1 }));
+  try {
+    localStorage.setItem(BACKUP_KEY, json);
+  } catch (_) {}
+
+  saveChain = saveChain
+    .catch(() => {})
+    .then(async () => {
+      const count = Math.max(1, Math.ceil(json.length / CHUNK_SIZE));
+      for (let i = 0; i < count; i++) {
+        await storage.set(`korobka_c_${i}`, json.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE));
+      }
+      await storage.set("korobka_meta", JSON.stringify({ chunks: count, v: 1 }));
+      for (let i = count; i < lastChunkCount; i++) {
+        await storage.remove(`korobka_c_${i}`).catch(() => {});
+      }
+      lastChunkCount = count;
+    });
+  return saveChain;
+}
+
+function persistTasks() {
+  saveTasksToStore(state.tasks).catch((err) => {
+    console.error("Save error:", err);
+    showToast("Сохранено локально (проблема с сетью)");
+  });
 }
 
 const state = {
@@ -153,7 +207,8 @@ const state = {
   inboxView: "card", // "card" | "list"
   triageStep: 1, // 1 = 4 categories, 2 = only-me horizon
   lastCardId: null,
-  statsFilter: "done_today", // "done_today" | "delegated" | "inbox" | "trash"
+  animateCardEntry: true,
+  statsFilter: "done_today", // "done_today" | "done_total" | "delegated" | "inbox" | "trash"
   tasks: [],
   user: { first_name: tg?.initDataUnsafe?.user?.first_name || "Друг" },
   editingTaskId: null,
@@ -191,6 +246,12 @@ const CHECK_SVG = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" s
 function haptic(type = "light") {
   try {
     tg?.HapticFeedback?.impactOccurred(type);
+  } catch (_) {}
+}
+
+function hapticSelect() {
+  try {
+    tg?.HapticFeedback?.selectionChanged?.();
   } catch (_) {}
 }
 
@@ -320,7 +381,7 @@ async function distributeTodayIntervals() {
     cursor += dur + 20; // 20-minute pleasant offline break between intervals
   }
 
-  await saveTasksToStore(state.tasks);
+  persistTasks();
   haptic("medium");
   showToast("Распределено с перерывами на отдых");
   render();
@@ -359,9 +420,9 @@ async function addTask(title) {
       created_at: new Date().toISOString(),
     })
   );
-  await saveTasksToStore(state.tasks);
-  showToast("В коробке");
   render();
+  persistTasks();
+  showToast("В коробке");
 }
 
 async function triageTask(taskId, bucket, opts = {}, allowUndo = true) {
@@ -395,7 +456,7 @@ async function triageTask(taskId, bucket, opts = {}, allowUndo = true) {
   state.deferredIds = state.deferredIds.filter((id) => id !== taskId);
   if (state.priorityTaskId === taskId) state.priorityTaskId = null;
   state.triageStep = 1;
-  await saveTasksToStore(state.tasks);
+  state.animateCardEntry = true;
 
   let msg = `→ ${bucket === "date" ? formatDateRu(resolvedDue) : BUCKET_LABELS[bucket]}`;
   if (bucket === "trash") {
@@ -406,15 +467,17 @@ async function triageTask(taskId, bucket, opts = {}, allowUndo = true) {
 
   const undoFn =
     allowUndo && snapshot.bucket !== bucket
-      ? async () => {
+      ? () => {
           Object.assign(task, snapshot);
-          await saveTasksToStore(state.tasks);
+          state.animateCardEntry = true;
           render();
+          persistTasks();
         }
       : null;
 
-  showToast(msg, undoFn);
   render();
+  persistTasks();
+  showToast(msg, undoFn);
 }
 
 function deferTask(taskId) {
@@ -423,19 +486,22 @@ function deferTask(taskId) {
   state.deferredIds = state.deferredIds.filter((id) => id !== taskId);
   state.deferredIds.push(taskId);
   state.triageStep = 1;
+  state.animateCardEntry = true;
   showToast("Отложено в конец коробки");
   render();
 }
 
-async function saveTitle(taskId, newTitle) {
+function saveTitle(taskId, newTitle) {
   const clean = newTitle.trim();
   state.editingTaskId = null;
   const task = state.tasks.find((t) => t.id === taskId);
-  if (task && clean && task.title !== clean) {
+  const changed = Boolean(task && clean && task.title !== clean);
+  if (changed) {
     task.title = clean;
-    await saveTasksToStore(state.tasks);
   }
+  state.animateCardEntry = false;
   render();
+  if (changed) persistTasks();
 }
 
 function openRewardModal(task) {
@@ -445,35 +511,38 @@ function openRewardModal(task) {
   document.getElementById("reward-modal").classList.remove("hidden");
 }
 
-async function toggleDone(taskId, fromInboxCard = false) {
+function toggleDone(taskId, fromInboxCard = false) {
   haptic("medium");
   const task = state.tasks.find((t) => t.id === taskId);
   if (!task) return;
 
   if (fromInboxCard && !task.is_done) {
     state.completingId = taskId;
+    state.animateCardEntry = false;
     render();
-    setTimeout(async () => {
+    setTimeout(() => {
       state.completingId = null;
       task.is_done = true;
       task.done_at = `${getLocalIsoDate(0)}T${new Date().toTimeString().slice(0, 8)}`;
-      await saveTasksToStore(state.tasks);
-      showToast("Выполнено", async () => {
+      state.animateCardEntry = true;
+      render();
+      persistTasks();
+      showToast("Выполнено", () => {
         task.is_done = false;
         task.done_at = null;
-        await saveTasksToStore(state.tasks);
+        state.animateCardEntry = true;
         render();
+        persistTasks();
       });
-      render();
-    }, 300);
+    }, 280);
     return;
   }
 
   const wasDone = task.is_done;
   task.is_done = !task.is_done;
   task.done_at = task.is_done ? `${getLocalIsoDate(0)}T${new Date().toTimeString().slice(0, 8)}` : null;
-  await saveTasksToStore(state.tasks);
   render();
+  persistTasks();
 
   if (!wasDone && task.is_done && task.bucket === "today") {
     try {
@@ -707,6 +776,11 @@ function renderTaskRow(task, options = {}) {
       <button class="task-row-action" data-step="schedule-today" data-id="${task.id}">На сегодня</button>
       <button class="task-row-action" data-action="open-cal" data-id="${task.id}" title="В календарь">📅</button>
     `;
+  } else if (actionType === "week") {
+    actionsHtml = `
+      <button class="task-row-action" data-step="schedule-today" data-id="${task.id}">На сегодня</button>
+      <button class="task-row-action" data-action="to-inbox" data-id="${task.id}" title="Вернуть в коробку">↩</button>
+    `;
   } else if (actionType === "postponed") {
     actionsHtml = `
       <button class="task-row-action" data-step="schedule-today" data-id="${task.id}">На сегодня</button>
@@ -751,10 +825,14 @@ function renderInbox() {
   }
 
   const current = inbox[0];
-  if (state.lastCardId !== current.id) {
+  const cardChanged = state.lastCardId !== current.id;
+  if (cardChanged) {
     state.lastCardId = current.id;
     state.triageStep = 1;
+    state.animateCardEntry = true;
   }
+  const cardClass = state.animateCardEntry ? "triage-card card-enter" : "triage-card";
+  state.animateCardEntry = false;
 
   const toolbar = `
     <div class="inbox-toolbar">
@@ -818,12 +896,14 @@ function renderInbox() {
   return `
     ${toolbar}
     <div class="inbox-stage">
-      <div class="triage-card" id="triage-card" data-id="${current.id}">
+      <div class="${cardClass}" id="triage-card" data-id="${current.id}">
         <div class="triage-badge">
           <div class="triage-badge-count">${inbox.length}</div>
           <div class="triage-badge-label">РАЗБИРАЕМ</div>
         </div>
-        ${stepHeader}
+        <div class="step-anim">
+          ${stepHeader}
+        </div>
         <div class="triage-head">
           ${
             isEditing
@@ -836,7 +916,9 @@ function renderInbox() {
             </svg>
           </button>
         </div>
-        ${stepButtons}
+        <div class="step-anim">
+          ${stepButtons}
+        </div>
       </div>
     </div>
   `;
@@ -1041,7 +1123,7 @@ function renderWeek() {
     <div class="task-list">
       ${
         week.length
-          ? week.map((t) => renderTaskRow(t, { showSub: false })).join("")
+          ? week.map((t) => renderTaskRow(t, { showSub: false, actionType: "week" })).join("")
           : `<div class="empty-card" style="padding:18px;"><p class="empty-sub">На неделю пока ничего не вынесено.</p></div>`
       }
     </div>
@@ -1075,6 +1157,9 @@ function renderStats() {
   if (state.statsFilter === "done_today") {
     listTitle = "Сделано сегодня";
     filtered = state.tasks.filter((t) => t.is_done && (t.done_at || "").startsWith(todayPrefix));
+  } else if (state.statsFilter === "done_total") {
+    listTitle = "Все выполненные дела";
+    filtered = state.tasks.filter((t) => t.is_done);
   } else if (state.statsFilter === "delegated") {
     listTitle = "Поручено другим";
     filtered = state.tasks.filter((t) => t.bucket === "delegated" && !t.is_done);
@@ -1105,6 +1190,10 @@ function renderStats() {
         <div class="stat-label">Вычеркнуто</div>
       </button>
     </div>
+
+    <button class="stats-extra-pill ${state.statsFilter === "done_total" ? "active" : ""}" data-stats-filter="done_total">
+      Всего выполнено за всё время: <strong>${s.done_total}</strong>
+    </button>
 
     <div class="section-label" style="margin-top:18px;">${listTitle} (${filtered.length})</div>
     <div class="task-list">
@@ -1227,15 +1316,16 @@ if (!SpeechRec) {
 document.getElementById("main-content").addEventListener("click", async (e) => {
   const viewBtn = e.target.closest("[data-inbox-view]");
   if (viewBtn) {
-    haptic("light");
+    hapticSelect();
     state.inboxView = viewBtn.dataset.inboxView;
+    state.animateCardEntry = true;
     render();
     return;
   }
 
   const statsBtn = e.target.closest("[data-stats-filter]");
   if (statsBtn) {
-    haptic("light");
+    hapticSelect();
     state.statsFilter = statsBtn.dataset.statsFilter;
     render();
     return;
@@ -1248,9 +1338,11 @@ document.getElementById("main-content").addEventListener("click", async (e) => {
     haptic("light");
     if (step === "only-me") {
       state.triageStep = 2;
+      state.animateCardEntry = false;
       render();
     } else if (step === "back") {
       state.triageStep = 1;
+      state.animateCardEntry = false;
       render();
     } else if (step === "delegate") {
       openDelegateModal(id);
@@ -1310,9 +1402,9 @@ document.getElementById("main-content").addEventListener("click", async (e) => {
       const task = state.tasks.find((t) => t.id === id);
       if (task) {
         task.reward = randomReward(task.reward);
-        await saveTasksToStore(state.tasks);
-        haptic("light");
+        hapticSelect();
         render();
+        persistTasks();
       }
     }
     return;
@@ -1341,9 +1433,10 @@ document.getElementById("main-content").addEventListener("click", async (e) => {
 document.querySelector(".bottom-nav").addEventListener("click", (e) => {
   const btn = e.target.closest(".nav-item");
   if (!btn) return;
-  haptic("light");
+  hapticSelect();
   state.editingTaskId = null;
   state.tab = btn.dataset.tab;
+  if (state.tab === "inbox") state.animateCardEntry = true;
   render();
 });
 
@@ -1371,8 +1464,14 @@ document.getElementById("profile-btn").addEventListener("click", () => {
 
 /* Schedule Modal Events */
 document.getElementById("schedule-modal").addEventListener("click", (e) => {
+  if (e.target.id === "schedule-modal") {
+    state.scheduleDraft.taskId = null;
+    document.getElementById("schedule-modal").classList.add("hidden");
+    return;
+  }
   const timeChip = e.target.closest("[data-sched-time]");
   if (timeChip) {
+    hapticSelect();
     const val = timeChip.dataset.schedTime;
     document.getElementById("sched-time-input").value = val;
     renderScheduleChips(val, state.scheduleDraft.duration, state.scheduleDraft.reward);
@@ -1380,6 +1479,7 @@ document.getElementById("schedule-modal").addEventListener("click", (e) => {
   }
   const durChip = e.target.closest("[data-sched-dur]");
   if (durChip) {
+    hapticSelect();
     state.scheduleDraft.duration = Number(durChip.dataset.schedDur);
     renderScheduleChips(
       document.getElementById("sched-time-input").value,
@@ -1390,6 +1490,7 @@ document.getElementById("schedule-modal").addEventListener("click", (e) => {
   }
   const rewardChip = e.target.closest("[data-sched-reward]");
   if (rewardChip) {
+    hapticSelect();
     state.scheduleDraft.reward = rewardChip.dataset.schedReward;
     document.getElementById("sched-reward-input").value = state.scheduleDraft.reward;
     renderScheduleChips(
@@ -1400,6 +1501,23 @@ document.getElementById("schedule-modal").addEventListener("click", (e) => {
   }
 });
 
+document.getElementById("sched-time-input").addEventListener("input", (e) => {
+  renderScheduleChips(
+    e.target.value,
+    state.scheduleDraft.duration,
+    document.getElementById("sched-reward-input").value.trim()
+  );
+});
+
+document.getElementById("sched-reward-input").addEventListener("input", (e) => {
+  state.scheduleDraft.reward = e.target.value;
+  renderScheduleChips(
+    document.getElementById("sched-time-input").value,
+    state.scheduleDraft.duration,
+    e.target.value.trim()
+  );
+});
+
 document.getElementById("sched-cancel-btn").addEventListener("click", () => {
   state.scheduleDraft.taskId = null;
   document.getElementById("schedule-modal").classList.add("hidden");
@@ -1408,6 +1526,18 @@ document.getElementById("sched-save-btn").addEventListener("click", () => commit
 document.getElementById("sched-cal-btn").addEventListener("click", () => commitScheduleModal(true));
 
 /* Delegate Modal Events */
+document.getElementById("delegate-modal").addEventListener("click", (e) => {
+  if (e.target.id === "delegate-modal") {
+    state.delegateTaskId = null;
+    document.getElementById("delegate-modal").classList.add("hidden");
+  }
+});
+document.getElementById("delegate-who-input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    commitDelegateModal(false);
+  }
+});
 document.getElementById("delegate-cancel-btn").addEventListener("click", () => {
   state.delegateTaskId = null;
   document.getElementById("delegate-modal").classList.add("hidden");
@@ -1416,6 +1546,12 @@ document.getElementById("delegate-save-btn").addEventListener("click", () => com
 document.getElementById("delegate-share-btn").addEventListener("click", () => commitDelegateModal(true));
 
 /* Calendar Modal Events */
+document.getElementById("calendar-modal").addEventListener("click", (e) => {
+  if (e.target.id === "calendar-modal") {
+    state.calendarTaskId = null;
+    document.getElementById("calendar-modal").classList.add("hidden");
+  }
+});
 document.getElementById("cal-ics-btn").addEventListener("click", () => {
   const task = state.tasks.find((t) => t.id === state.calendarTaskId);
   if (task) exportIcs(task);
@@ -1430,8 +1566,23 @@ document.getElementById("cal-close-btn").addEventListener("click", () => {
 });
 
 /* Reward Modal Events */
+document.getElementById("reward-modal").addEventListener("click", (e) => {
+  if (e.target.id === "reward-modal") {
+    document.getElementById("reward-modal").classList.add("hidden");
+  }
+});
 document.getElementById("reward-close-btn").addEventListener("click", () => {
   document.getElementById("reward-modal").classList.add("hidden");
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  state.scheduleDraft.taskId = null;
+  state.delegateTaskId = null;
+  state.calendarTaskId = null;
+  ["schedule-modal", "delegate-modal", "calendar-modal", "reward-modal"].forEach((id) => {
+    document.getElementById(id).classList.add("hidden");
+  });
 });
 
 if (localStorage.getItem("korobka_theme") === "light") {

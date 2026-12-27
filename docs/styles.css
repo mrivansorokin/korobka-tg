@@ -2079,6 +2079,40 @@ html, body {
   margin-top: 16px;
 }
 
+/* Minimalist Morning Habit Streak Pill */
+.habit-streak-pill {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  margin-bottom: 10px;
+  border-radius: 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 13px;
+  color: var(--text);
+}
+
+.habit-streak-left {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 500;
+}
+
+.habit-streak-left strong {
+  color: var(--accent);
+  font-weight: 800;
+}
+
+.habit-streak-done {
+  font-size: 12px;
+  font-weight: 700;
+  color: #22c55e;
+  white-space: nowrap;
+}
+
 .hidden {
   display: none !important;
 }

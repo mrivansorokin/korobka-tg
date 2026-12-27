@@ -6,7 +6,7 @@ if (tg) {
 
 const hasCloudStorage = Boolean(tg?.CloudStorage && tg?.isVersionAtLeast?.("6.9"));
 const CHUNK_SIZE = 1500;
-const REMOTE_API_URL = window.KOROBKA_API_URL || "";
+const REMOTE_API_URL = window.KOROBKA_API_URL || "https://crm.okna-profil.com/korobka-api";
 let remoteSyncTimer = null;
 
 const PLEASANT_REWARDS = [
@@ -2742,6 +2742,35 @@ storage
   })
   .catch(() => {});
 
+async function refreshFromRemote() {
+  if (!REMOTE_API_URL || !tg?.initData) return;
+  try {
+    const remote = await fetchRemoteState();
+    if (!remote) return;
+    if (remote.user) {
+      state.habit = {
+        streak_days: Number(remote.user.streak_days) || 0,
+        morning_done_today: Boolean(remote.user.morning_done_today),
+        morning_mode: remote.user.morning_mode || "habit",
+      };
+      if (!remote.user.has_ai_key && state.aiKey) {
+        scheduleRemoteSync({ ai_key: state.aiKey });
+      }
+    }
+    if (Array.isArray(remote.tasks) && remote.tasks.length > 0) {
+      state.tasks = remote.tasks.map(normalizeTask);
+      saveTasksToStore(state.tasks).catch(() => {});
+    } else if (Array.isArray(remote.tasks) && remote.tasks.length === 0 && state.tasks.length > 0) {
+      scheduleRemoteSync({ tasks: state.tasks });
+    }
+    render();
+  } catch (_) {}
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) refreshFromRemote();
+});
+
 loadTasksFromStore()
   .then((tasks) => {
     state.tasks = tasks;
@@ -2762,27 +2791,7 @@ loadTasksFromStore()
       }, 650);
     }
 
-    if (REMOTE_API_URL && tg?.initData) {
-      fetchRemoteState()
-        .then((remote) => {
-          if (!remote) return;
-          if (remote.user) {
-            state.habit = {
-              streak_days: Number(remote.user.streak_days) || 0,
-              morning_done_today: Boolean(remote.user.morning_done_today),
-              morning_mode: remote.user.morning_mode || "habit",
-            };
-          }
-          if (Array.isArray(remote.tasks) && remote.tasks.length > 0) {
-            state.tasks = remote.tasks.map(normalizeTask);
-            saveTasksToStore(state.tasks).catch(() => {});
-          } else if (Array.isArray(remote.tasks) && remote.tasks.length === 0 && state.tasks.length > 0) {
-            scheduleRemoteSync({ tasks: state.tasks });
-          }
-          render();
-        })
-        .catch(() => {});
-    }
+    refreshFromRemote();
   })
   .catch((err) => {
     console.error(err);

@@ -6,6 +6,8 @@ if (tg) {
 
 const hasCloudStorage = Boolean(tg?.CloudStorage && tg?.isVersionAtLeast?.("6.9"));
 const CHUNK_SIZE = 1500;
+const REMOTE_API_URL = window.KOROBKA_API_URL || "";
+let remoteSyncTimer = null;
 
 const PLEASANT_REWARDS = [
   "☕ Выпить кофе или чай",
@@ -197,11 +199,48 @@ function saveTasksToStore(tasks) {
   return saveChain;
 }
 
+function scheduleRemoteSync(extraPayload = null) {
+  if (!REMOTE_API_URL || !tg?.initData) return;
+  if (extraPayload) {
+    fetch(`${REMOTE_API_URL.replace(/\/$/, "")}/api/sync`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-telegram-init-data": tg.initData,
+      },
+      body: JSON.stringify(extraPayload),
+    }).catch(() => {});
+    return;
+  }
+  clearTimeout(remoteSyncTimer);
+  remoteSyncTimer = setTimeout(() => {
+    fetch(`${REMOTE_API_URL.replace(/\/$/, "")}/api/sync`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-telegram-init-data": tg.initData,
+      },
+      body: JSON.stringify({ tasks: state.tasks }),
+    }).catch(() => {});
+  }, 350);
+}
+
+async function fetchRemoteState() {
+  if (!REMOTE_API_URL || !tg?.initData) return null;
+  const resp = await fetch(`${REMOTE_API_URL.replace(/\/$/, "")}/api/state`, {
+    method: "GET",
+    headers: { "x-telegram-init-data": tg.initData },
+  });
+  if (!resp.ok) return null;
+  return await resp.json();
+}
+
 function persistTasks() {
   saveTasksToStore(state.tasks).catch((err) => {
     console.error("Save error:", err);
     showToast("Сохранено локально (проблема с сетью)");
   });
+  scheduleRemoteSync();
 }
 
 const state = {
@@ -214,6 +253,7 @@ const state = {
   openDrawers: {},
   tasks: [],
   user: { first_name: tg?.initDataUnsafe?.user?.first_name || "Друг" },
+  habit: { streak_days: 0, morning_done_today: false, morning_mode: "habit" },
   aiKey: localStorage.getItem("korobka_ai_key_local") || "",
   lastRewardPrize: PLEASANT_REWARDS[0],
   editingTaskId: null,
@@ -1179,6 +1219,16 @@ function renderHome() {
   const doneToday = state.tasks.filter((t) => t.bucket === "today" && t.is_done);
   const stats = getStats();
 
+  const streakHtml =
+    state.habit.streak_days > 0 || state.habit.morning_done_today
+      ? `
+        <div class="habit-streak-pill">
+          <span class="habit-streak-left">🔥 Утренняя серия: <strong>${state.habit.streak_days} дн.</strong></span>
+          ${state.habit.morning_done_today ? '<span class="habit-streak-done">✓ Утро закрыто</span>' : ""}
+        </div>
+      `
+      : "";
+
   const heroHtml = stats.inbox_count > 0
     ? `
       <div class="home-hero">
@@ -1208,6 +1258,7 @@ function renderHome() {
   );
 
   return `
+    ${streakHtml}
     ${heroHtml}
     ${pinnedHtml}
     ${regularHtml}
@@ -2626,6 +2677,7 @@ document.getElementById("voice-save-btn").addEventListener("click", () => {
     localStorage.setItem(AI_KEY_LOCAL, val);
   } catch (_) {}
   storage.set("korobka_ai_key", val).catch(() => {});
+  scheduleRemoteSync({ ai_key: val });
   syncVoiceBadge();
   document.getElementById("voice-modal").classList.add("hidden");
   showToast(val ? "Умный голосовой ввод включён!" : "Ключ очищен");
@@ -2637,6 +2689,7 @@ document.getElementById("voice-clear-btn").addEventListener("click", () => {
     localStorage.removeItem(AI_KEY_LOCAL);
   } catch (_) {}
   storage.set("korobka_ai_key", "").catch(() => {});
+  scheduleRemoteSync({ ai_key: "" });
   syncVoiceBadge();
   document.getElementById("voice-modal").classList.add("hidden");
   showToast("Ключ удалён");
@@ -2707,6 +2760,28 @@ loadTasksFromStore()
           el.classList.remove("priority-wake-shake");
         });
       }, 650);
+    }
+
+    if (REMOTE_API_URL && tg?.initData) {
+      fetchRemoteState()
+        .then((remote) => {
+          if (!remote) return;
+          if (remote.user) {
+            state.habit = {
+              streak_days: Number(remote.user.streak_days) || 0,
+              morning_done_today: Boolean(remote.user.morning_done_today),
+              morning_mode: remote.user.morning_mode || "habit",
+            };
+          }
+          if (Array.isArray(remote.tasks) && remote.tasks.length > 0) {
+            state.tasks = remote.tasks.map(normalizeTask);
+            saveTasksToStore(state.tasks).catch(() => {});
+          } else if (Array.isArray(remote.tasks) && remote.tasks.length === 0 && state.tasks.length > 0) {
+            scheduleRemoteSync({ tasks: state.tasks });
+          }
+          render();
+        })
+        .catch(() => {});
     }
   })
   .catch((err) => {

@@ -1,31 +1,27 @@
-name: Korobka Reminders
+name: Korobka Reminders (Manual Test Only)
 
 on:
-  schedule:
-    # 09:00, 12:00, 15:00, 19:00 MSK (UTC+3)
-    - cron: "0 6 * * *"
-    - cron: "0 9 * * *"
-    - cron: "0 12 * * *"
-    - cron: "0 16 * * *"
+  # Scheduled reminders were intentionally removed because GitHub Actions cron
+  # runs 4-6 hours late (causing midnight spam). Exact minute-level reminders
+  # live in Supabase pg_cron -> supabase/functions/korobka-bot/cron.
   workflow_dispatch:
     inputs:
       kind:
-        description: "Тип напоминания (capture или evening)"
+        description: "Тип тестового напоминания (morning или evening)"
         required: false
-        default: "capture"
+        default: "morning"
 
 jobs:
   notify:
     runs-on: ubuntu-latest
     steps:
-      - name: Send Telegram reminder
+      - name: Send manual test Telegram reminder
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
           INPUT_KIND: ${{ github.event.inputs.kind }}
         run: |
           python3 - <<'EOF'
-          import datetime
           import json
           import os
           import urllib.request
@@ -33,12 +29,11 @@ jobs:
           token = os.environ["BOT_TOKEN"]
           chat_id = os.environ["CHAT_ID"]
           input_kind = os.environ.get("INPUT_KIND", "").strip()
-          utc_hour = datetime.datetime.now(datetime.timezone.utc).hour
 
-          if input_kind == "evening" or (not input_kind and utc_hour == 16):
-              text = "🌙 Вечер! Если в коробке накопились дела — самое время разобрать их на завтра и неделю."
+          if input_kind == "evening":
+              text = "🌙 Вечер (ручной тест): проверь закрытые дела в Коробке."
           else:
-              text = "🧠 Не держи в голове — выгрузи все мысли и дела в Коробку."
+              text = "🌅 Доброе утро (ручной тест): надиктуй в чат, что крутится в голове."
 
           payload = json.dumps({
               "chat_id": chat_id,

@@ -1,0 +1,23 @@
+services:
+  korobka_bot:
+    container_name: korobka_bot
+    build: .
+    restart: unless-stopped
+    mem_limit: 256m
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+    networks:
+      - crm_net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/korobka-api/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+networks:
+  crm_net:
+    external: true
+    name: okna-profil-crm_crm_net

@@ -1,0 +1,4 @@
+project_id = "korobka-tg"
+
+[functions.korobka-bot]
+verify_jwt = false

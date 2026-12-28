@@ -255,6 +255,7 @@ const state = {
   user: { first_name: tg?.initDataUnsafe?.user?.first_name || "Друг" },
   habit: { streak_days: 0, morning_done_today: false, morning_mode: "habit" },
   aiKey: localStorage.getItem("korobka_ai_key_local") || "",
+  serverHasAiKey: false,
   lastRewardPrize: PLEASANT_REWARDS[0],
   editingTaskId: null,
   deferredIds: [],
@@ -1919,14 +1920,16 @@ const captureInput = document.getElementById("capture-input");
 const defaultPlaceholder = captureInput.placeholder;
 
 function syncVoiceBadge() {
-  document.getElementById("voice-cfg-btn").classList.toggle("has-dot", Boolean(state.aiKey));
+  document.getElementById("voice-cfg-btn").classList.toggle("has-dot", Boolean(state.aiKey || state.serverHasAiKey));
 }
 
 function openVoiceModal() {
   document.getElementById("voice-key-input").value = state.aiKey || "";
   document.getElementById("voice-key-status").textContent = state.aiKey
     ? "✅ Ключ подключён! Нажми на микрофон внизу, наговори дела и нажми ещё раз — ИИ сам разобьёт их на карточки."
-    : "Совет: при обычной диктовке с микрофона клавиатуры iPhone разделяй дела знаком «;» — они тоже добавятся отдельными карточками.";
+    : state.serverHasAiKey
+      ? "✅ Оплаченный ключ Gemini 4 Neon уже подключён на сервере! Голосовой ввод работает и здесь, и прямо в чате бота."
+      : "Совет: при обычной диктовке с микрофона клавиатуры iPhone разделяй дела знаком «;» — они тоже добавятся отдельными карточками.";
   document.getElementById("voice-modal").classList.remove("hidden");
 }
 
@@ -1944,6 +1947,23 @@ function blobToBase64(blob) {
 }
 
 async function transcribeWithAI(blob) {
+  const b64 = await blobToBase64(blob);
+  const baseMime = (blob.type || "audio/mp4").split(";")[0] || "audio/mp4";
+
+  if (REMOTE_API_URL && tg?.initData && (state.serverHasAiKey || !state.aiKey)) {
+    const resp = await fetch(`${REMOTE_API_URL.replace(/\/$/, "")}/api/voice`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-telegram-init-data": tg.initData,
+      },
+      body: JSON.stringify({ audio_b64: b64, mime_type: baseMime }),
+    });
+    if (!resp.ok) throw new Error(`Voice API HTTP ${resp.status}`);
+    const data = await resp.json();
+    return Array.isArray(data.tasks) ? data.tasks : [];
+  }
+
   const key = state.aiKey.trim();
   if (key.startsWith("gsk_")) {
     const ext = (blob.type || "").includes("mp4") ? "m4a" : "webm";
@@ -1962,8 +1982,6 @@ async function transcribeWithAI(blob) {
     return txt ? [txt] : [];
   }
 
-  const b64 = await blobToBase64(blob);
-  const baseMime = (blob.type || "audio/mp4").split(";")[0] || "audio/mp4";
   const prompt =
     'Расшифруй русскую речь пользователя и выдели из неё отдельные задачи/дела. ' +
     'Верни ТОЛЬКО валидный JSON-массив строк на русском языке без markdown, например ["позвонить Артуру", "купить кофе"]. ' +
@@ -2038,7 +2056,7 @@ micBtn.addEventListener("click", async () => {
     return;
   }
 
-  if (state.aiKey) {
+  if (state.aiKey || (state.serverHasAiKey && REMOTE_API_URL && tg?.initData)) {
     if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
       showToast("Запись аудио не поддерживается этим экраном");
       return;
@@ -2064,7 +2082,36 @@ micBtn.addEventListener("click", async () => {
           const blob = new Blob(chunks, { type: mediaRecorder.mimeType || "audio/mp4" });
           const tasks = await transcribeWithAI(blob);
           if (tasks.length > 0) {
-            await addTask(tasks.join("\n"));
+            if (typeof tasks[0] === "object" && tasks[0] !== null) {
+              const nowIso = new Date().toISOString();
+              const baseId = Date.now() * 100 + Math.floor(Math.random() * 90);
+              const created = tasks
+                .filter((item) => item && String(item.title || "").trim())
+                .map((item, idx) =>
+                  normalizeTask({
+                    id: baseId + idx,
+                    title: String(item.title).trim(),
+                    bucket: item.bucket || "inbox",
+                    due_date: item.due_date || null,
+                    is_priority: Boolean(item.is_priority),
+                    start_time: item.start_time || null,
+                    duration_min: Number(item.duration_min) || 30,
+                    category: item.bucket && item.bucket !== "inbox" ? "only_me" : null,
+                    reward: item.bucket === "today" ? randomReward() : null,
+                    created_at: nowIso,
+                  })
+                );
+              if (created.length > 0) {
+                state.tasks.push(...created);
+                render();
+                persistTasks();
+                showToast(`✨ Добавлено дел: ${created.length}`);
+              } else {
+                showToast("Речь не распознана — попробуй ещё раз");
+              }
+            } else {
+              await addTask(tasks.join("\n"));
+            }
           } else {
             showToast("Речь не распознана — попробуй ещё раз");
           }
@@ -2742,6 +2789,8 @@ async function refreshFromRemote() {
         morning_done_today: Boolean(remote.user.morning_done_today),
         morning_mode: remote.user.morning_mode || "habit",
       };
+      state.serverHasAiKey = Boolean(remote.user.has_ai_key);
+      syncVoiceBadge();
       if (!remote.user.has_ai_key && state.aiKey) {
         scheduleRemoteSync({ ai_key: state.aiKey });
       }

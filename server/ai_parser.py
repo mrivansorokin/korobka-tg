@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import os
 import re
 from typing import Any
 
@@ -17,6 +18,12 @@ FALLBACK_MODEL = "gemini-helium"
 AVAILABLE_MODELS = (PRIMARY_MODEL, FALLBACK_MODEL)
 INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1/interactions"
 API_REVISION = "2026-05-20"
+DEFAULT_PROXY_URL = os.getenv("GEMINI_PROXY_URL", "").strip()
+
+
+def _make_client(timeout: float, use_proxy: bool = True) -> httpx.AsyncClient:
+    proxy = DEFAULT_PROXY_URL if (use_proxy and DEFAULT_PROXY_URL) else None
+    return httpx.AsyncClient(proxy=proxy, timeout=timeout)
 
 ALLOWED_BUCKETS = {"inbox", "today", "soon", "week", "date"}
 HHMM_RE = re.compile(r"^\d{2}:\d{2}$")
@@ -186,8 +193,8 @@ async def verify_gemini_key(
     if not key:
         return False, "", "Пустой ключ"
 
-    async with httpx.AsyncClient(timeout=20.0) as client:
-        if key.startswith("gsk_"):
+    if key.startswith("gsk_"):
+        async with _make_client(20.0, use_proxy=False) as client:
             try:
                 resp = await client.get(
                     "https://api.groq.com/openai/v1/models",
@@ -199,6 +206,7 @@ async def verify_gemini_key(
             except Exception as exc:
                 return False, "", str(exc)[:120]
 
+    async with _make_client(20.0, use_proxy=True) as client:
         models_to_try = [preferred_model if preferred_model in AVAILABLE_MODELS else PRIMARY_MODEL]
         for m in AVAILABLE_MODELS:
             if m not in models_to_try:
@@ -252,9 +260,9 @@ async def extract_tasks_with_ai(
             )
         return [], False, "none", None
 
-    async with httpx.AsyncClient(timeout=40.0) as client:
-        # Groq Whisper path for voice messages
-        if key.startswith("gsk_") and audio_bytes:
+    # Groq Whisper path for voice messages
+    if key.startswith("gsk_") and audio_bytes:
+        async with _make_client(40.0, use_proxy=False) as client:
             try:
                 files = {"file": ("voice.ogg", audio_bytes, audio_mime)}
                 data = {"model": "whisper-large-v3-turbo", "language": "ru"}
@@ -287,7 +295,9 @@ async def extract_tasks_with_ai(
                         )
             except Exception as exc:
                 logger.warning("Groq transcription failed: %s", exc)
-            return [], False, "groq-whisper", None
+        return [], False, "groq-whisper", None
+
+    async with _make_client(40.0, use_proxy=True) as client:
 
         window_note = (
             "утро (дела по умолчанию относи к today)"
@@ -343,6 +353,7 @@ async def extract_tasks_with_ai(
                     today_iso=today_iso,
                     tomorrow_iso=tomorrow_iso,
                 )
+                logger.info("AI parsed %d tasks via %s", len(tasks), model)
                 return tasks, True, model, smart_reply
             except Exception as exc:
                 logger.warning("Gemini model %s parse/call error: %s", model, exc)

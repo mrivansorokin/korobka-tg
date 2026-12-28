@@ -8,9 +8,15 @@ from typing import Any
 
 import httpx
 
-from logic import parse_russian_tasks_fallback
+from logic import is_smalltalk_only, parse_russian_tasks_fallback
 
 logger = logging.getLogger("korobka.ai")
+
+PRIMARY_MODEL = "gemini-4-neon"
+FALLBACK_MODEL = "gemini-helium"
+AVAILABLE_MODELS = (PRIMARY_MODEL, FALLBACK_MODEL)
+INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1/interactions"
+API_REVISION = "2026-05-20"
 
 ALLOWED_BUCKETS = {"inbox", "today", "soon", "week", "date"}
 HHMM_RE = re.compile(r"^\d{2}:\d{2}$")
@@ -89,6 +95,129 @@ def _sanitize_candidates(
     return out
 
 
+def _extract_interactions_text(payload: dict[str, Any]) -> str:
+    if payload.get("output_text"):
+        return str(payload["output_text"])
+    chunks: list[str] = []
+    if isinstance(payload.get("steps"), list):
+        for step in payload["steps"]:
+            if not isinstance(step, dict):
+                continue
+            for c in step.get("content") or []:
+                if isinstance(c, dict) and c.get("type") == "text" and c.get("text"):
+                    chunks.append(str(c["text"]))
+    return "".join(chunks)
+
+
+def _parse_ai_json_response(
+    raw_out: str,
+    *,
+    is_morning_window: bool,
+    today_iso: str,
+    tomorrow_iso: str,
+) -> tuple[list[dict[str, Any]], str | None]:
+    cleaned = re.sub(r"```(?:json)?|```", "", raw_out, flags=re.IGNORECASE).strip()
+    parsed: Any
+    try:
+        parsed = json.loads(cleaned)
+    except json.JSONDecodeError:
+        obj_match = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
+        arr_match = re.search(r"\[.*\]", cleaned, flags=re.DOTALL)
+        if obj_match:
+            parsed = json.loads(obj_match.group(0))
+        elif arr_match:
+            parsed = json.loads(arr_match.group(0))
+        else:
+            raise
+
+    smart_reply: str | None = None
+    if isinstance(parsed, dict):
+        reply_val = parsed.get("reply")
+        if isinstance(reply_val, str) and reply_val.strip():
+            smart_reply = reply_val.strip()[:500]
+        raw_tasks = parsed.get("tasks") or []
+    else:
+        raw_tasks = parsed
+
+    tasks = _sanitize_candidates(
+        raw_tasks,
+        is_morning_window=is_morning_window,
+        today_iso=today_iso,
+        tomorrow_iso=tomorrow_iso,
+    )
+    return tasks, smart_reply
+
+
+async def _call_gemini_interactions(
+    client: httpx.AsyncClient,
+    api_key: str,
+    model: str,
+    input_blocks: Any,
+) -> tuple[str | None, str]:
+    resp = await client.post(
+        INTERACTIONS_URL,
+        headers={
+            "Content-Type": "application/json",
+            "x-goog-api-key": api_key,
+            "Api-Revision": API_REVISION,
+        },
+        json={"model": model, "input": input_blocks, "store": False},
+    )
+    if resp.status_code == 200:
+        text = _extract_interactions_text(resp.json()).strip()
+        return text, ""
+    err_detail = f"HTTP {resp.status_code}"
+    try:
+        body = resp.json()
+        msg = (body.get("error") or {}).get("message")
+        if msg:
+            err_detail = f"HTTP {resp.status_code}: {str(msg)[:160]}"
+    except Exception:
+        pass
+    logger.warning("Gemini Interactions (%s) failed: %s", model, err_detail)
+    return None, err_detail
+
+
+async def verify_gemini_key(
+    api_key: str,
+    preferred_model: str = PRIMARY_MODEL,
+) -> tuple[bool, str, str]:
+    key = (api_key or "").strip()
+    if not key:
+        return False, "", "Пустой ключ"
+
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        if key.startswith("gsk_"):
+            try:
+                resp = await client.get(
+                    "https://api.groq.com/openai/v1/models",
+                    headers={"Authorization": f"Bearer {key}"},
+                )
+                if resp.status_code == 200:
+                    return True, "groq-whisper", ""
+                return False, "", f"Groq HTTP {resp.status_code}"
+            except Exception as exc:
+                return False, "", str(exc)[:120]
+
+        models_to_try = [preferred_model if preferred_model in AVAILABLE_MODELS else PRIMARY_MODEL]
+        for m in AVAILABLE_MODELS:
+            if m not in models_to_try:
+                models_to_try.append(m)
+
+        last_err = ""
+        for model in models_to_try:
+            try:
+                out, err = await _call_gemini_interactions(
+                    client, key, model, "Ответь одним словом: ОК"
+                )
+                if out is not None:
+                    return True, model, ""
+                last_err = err
+            except Exception as exc:
+                last_err = str(exc)[:120]
+        return False, "", last_err or "Неизвестная ошибка"
+
+
 async def extract_tasks_with_ai(
     *,
     api_key: str,
@@ -98,10 +227,18 @@ async def extract_tasks_with_ai(
     today_iso: str,
     tomorrow_iso: str,
     is_morning_window: bool,
-) -> tuple[list[dict[str, Any]], bool]:
+    preferred_model: str = PRIMARY_MODEL,
+) -> tuple[list[dict[str, Any]], bool, str, str | None]:
     key = (api_key or "").strip()
     if not key:
         if text:
+            if is_smalltalk_only(text):
+                return (
+                    [],
+                    False,
+                    "fallback",
+                    "Привет! Надиктуй голосовое или напиши дела — я сам аккуратно разберу их в Коробку.",
+                )
             return (
                 parse_russian_tasks_fallback(
                     text,
@@ -110,10 +247,12 @@ async def extract_tasks_with_ai(
                     tomorrow_iso=tomorrow_iso,
                 ),
                 False,
+                "fallback",
+                None,
             )
-        return [], False
+        return [], False, "none", None
 
-    async with httpx.AsyncClient(timeout=35.0) as client:
+    async with httpx.AsyncClient(timeout=40.0) as client:
         # Groq Whisper path for voice messages
         if key.startswith("gsk_") and audio_bytes:
             try:
@@ -128,6 +267,13 @@ async def extract_tasks_with_ai(
                 if resp.status_code == 200:
                     transcript = str(resp.json().get("text") or "").strip()
                     if transcript:
+                        if is_smalltalk_only(transcript):
+                            return (
+                                [],
+                                True,
+                                "groq-whisper",
+                                "Привет! Надиктуй задачи, и я сразу сложу их в Коробку.",
+                            )
                         return (
                             parse_russian_tasks_fallback(
                                 transcript,
@@ -136,10 +282,12 @@ async def extract_tasks_with_ai(
                                 tomorrow_iso=tomorrow_iso,
                             ),
                             True,
+                            "groq-whisper",
+                            None,
                         )
             except Exception as exc:
                 logger.warning("Groq transcription failed: %s", exc)
-            return [], False
+            return [], False, "groq-whisper", None
 
         window_note = (
             "утро (дела по умолчанию относи к today)"
@@ -147,87 +295,66 @@ async def extract_tasks_with_ai(
             else "обычное время (без явной даты — inbox)"
         )
         prompt = (
+            f"Ты умный, спокойный и лаконичный личный помощник в планировщике «Коробка».\n"
             f"Сегодня {today_iso}, завтра {tomorrow_iso}. Сейчас {window_note}.\n"
-            "Выдели из сообщения пользователя отдельные, короткие и чётко сформулированные задачи "
-            "на русском языке (убери слова-паразиты «ну», «короче», «надо бы», сформулируй как понятное "
-            "действие, максимум 6–8 слов).\n"
-            "Верни ТОЛЬКО валидный JSON-массив объектов без markdown:\n"
-            '[{"title":"Позвонить Артуру","bucket":"today|soon|week|inbox",'
-            '"is_priority":true,"start_time":"HH:MM","duration_min":30,"due_date_offset":0}]\n'
+            "Проанализируй сообщение пользователя (текст или голосовую запись на русском).\n"
+            "Верни ТОЛЬКО валидный JSON-объект без markdown:\n"
+            '{"reply":"короткий тёплый ответ на русском или null","tasks":['
+            '{"title":"Позвонить Артуру","bucket":"today|soon|week|inbox",'
+            '"is_priority":true,"start_time":"HH:MM","duration_min":30,"due_date_offset":0}]}\n'
             "Правила:\n"
-            '- "срочно/важно/обязательно/не забыть" -> is_priority: true, bucket: "today".\n'
-            '- Если названо конкретное время -> start_time: "HH:MM", bucket: "today".\n'
-            '- "завтра" -> bucket: "soon", due_date_offset: 1.\n'
-            '- "на неделе" -> bucket: "week".\n'
-            "- Если тишина или бессмыслица -> верни []."
+            "- Если это просто приветствие, тест или болтовня без конкретных дел "
+            "(например «привет», «тест», «как дела», «спасибо») — верни \"tasks\": [] "
+            "и дружелюбный короткий ответ в \"reply\" (например: \"Привет! Надиктуй или напиши дела — разберу.\").\n"
+            "- Если есть дела: убери слова-паразиты («ну», «короче», «типа», «надо бы»), "
+            "разбей поток мыслей на отдельные чёткие действия (глагол + суть, максимум 6–8 слов).\n"
+            "- «срочно/важно/обязательно/не забыть/критично» -> is_priority: true, bucket: \"today\".\n"
+            "- Если названо конкретное время (в том числе «до обеда»=12:00, «в обед»=13:00, «в 7 вечера»=19:00) "
+            "-> start_time: \"HH:MM\", bucket: \"today\".\n"
+            "- duration_min выбирай из 15, 30, 45, 60, 90 (по смыслу дела; по умолчанию 30).\n"
+            "- «завтра» -> bucket: \"soon\", due_date_offset: 1.\n"
+            "- «послезавтра / через 2–3 дня» -> bucket: \"soon\", due_date_offset: 2.\n"
+            "- «на неделе / на этой неделе» -> bucket: \"week\".\n"
+            "- Если тишина или неразборчиво -> {\"reply\": \"Не расслышал — попробуй ещё раз.\", \"tasks\": []}."
         )
         if text:
             prompt += f"\n\nТекст пользователя:\n{text}"
 
-        b64_audio = base64.b64encode(audio_bytes).decode("ascii") if audio_bytes else None
-        raw_out = ""
-
-        try:
-            input_blocks: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
-            if b64_audio:
-                input_blocks.append(
-                    {"type": "audio", "data": b64_audio, "mime_type": audio_mime}
-                )
-            inter_resp = await client.post(
-                "https://generativelanguage.googleapis.com/v1beta/interactions",
-                headers={
-                    "Content-Type": "application/json",
-                    "x-goog-api-key": key,
-                    "Api-Revision": "2026-05-20",
-                },
-                json={"model": "gemini-4-hydrogen", "input": input_blocks},
+        input_blocks: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+        if audio_bytes:
+            b64_audio = base64.b64encode(audio_bytes).decode("ascii")
+            input_blocks.append(
+                {"type": "audio", "data": b64_audio, "mime_type": audio_mime}
             )
-            if inter_resp.status_code == 200:
-                payload = inter_resp.json()
-                if payload.get("output_text"):
-                    raw_out = str(payload["output_text"])
-                elif isinstance(payload.get("steps"), list):
-                    for step in payload["steps"]:
-                        for c in step.get("content") or []:
-                            if c.get("type") == "text" and c.get("text"):
-                                raw_out += str(c["text"])
-            else:
-                parts: list[dict[str, Any]] = [{"text": prompt}]
-                if b64_audio:
-                    parts.append(
-                        {"inline_data": {"mime_type": audio_mime, "data": b64_audio}}
-                    )
-                gc_resp = await client.post(
-                    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
-                    params={"key": key},
-                    json={"contents": [{"parts": parts}]},
-                )
-                if gc_resp.status_code == 200:
-                    gc_data = gc_resp.json()
-                    cands = gc_data.get("candidates") or []
-                    if cands:
-                        raw_out = "".join(
-                            str(p.get("text") or "")
-                            for p in (cands[0].get("content") or {}).get("parts") or []
-                        )
-                else:
-                    logger.warning("Gemini fallback HTTP %s: %s", gc_resp.status_code, gc_resp.text[:200])
 
-            if raw_out:
-                cleaned = re.sub(r"```json|```", "", raw_out, flags=re.IGNORECASE).strip()
-                parsed = json.loads(cleaned)
-                tasks = _sanitize_candidates(
-                    parsed,
+        models_to_try = [preferred_model if preferred_model in AVAILABLE_MODELS else PRIMARY_MODEL]
+        for m in AVAILABLE_MODELS:
+            if m not in models_to_try:
+                models_to_try.append(m)
+
+        for model in models_to_try:
+            try:
+                raw_out, _err = await _call_gemini_interactions(client, key, model, input_blocks)
+                if not raw_out:
+                    continue
+                tasks, smart_reply = _parse_ai_json_response(
+                    raw_out,
                     is_morning_window=is_morning_window,
                     today_iso=today_iso,
                     tomorrow_iso=tomorrow_iso,
                 )
-                if tasks:
-                    return tasks, True
-        except Exception as exc:
-            logger.warning("Gemini extraction failed: %s", exc)
+                return tasks, True, model, smart_reply
+            except Exception as exc:
+                logger.warning("Gemini model %s parse/call error: %s", model, exc)
 
     if text:
+        if is_smalltalk_only(text):
+            return (
+                [],
+                False,
+                "fallback",
+                "Привет! Надиктуй голосовое или напиши дела — я сам аккуратно разберу их в Коробку.",
+            )
         return (
             parse_russian_tasks_fallback(
                 text,
@@ -236,5 +363,7 @@ async def extract_tasks_with_ai(
                 tomorrow_iso=tomorrow_iso,
             ),
             False,
+            "fallback",
+            None,
         )
-    return [], False
+    return [], False, "none", None

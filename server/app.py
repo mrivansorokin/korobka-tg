@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import io
 import logging
@@ -686,8 +687,49 @@ async def api_state(x_telegram_init_data: str | None = Header(default=None)):
             "streak_days": int(user.get("streak_days") or 0),
             "morning_done_today": user.get("morning_done_date") == local["iso_date"],
             "morning_mode": user.get("morning_mode") or "habit",
-            "has_ai_key": bool(user.get("ai_key")),
+            "has_ai_key": bool(user.get("ai_key") or DEFAULT_GEMINI_KEY),
         },
+    }
+
+
+@app.post("/korobka-api/api/voice")
+async def api_voice(
+    request: Request,
+    x_telegram_init_data: str | None = Header(default=None),
+):
+    chat_id = _require_tg_user(x_telegram_init_data)
+    user = storage.ensure_user(chat_id)
+    api_key = (user.get("ai_key") or DEFAULT_GEMINI_KEY or "").strip()
+    if not api_key:
+        raise HTTPException(status_code=400, detail="No AI key configured")
+
+    body = await request.json()
+    audio_b64 = str(body.get("audio_b64") or "").strip()
+    if not audio_b64:
+        raise HTTPException(status_code=400, detail="audio_b64 is required")
+    audio_mime = str(body.get("mime_type") or "audio/mp4").split(";")[0].strip() or "audio/mp4"
+    try:
+        audio_bytes = base64.b64decode(audio_b64)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid base64 audio: {exc}")
+
+    now_utc = datetime.now(timezone.utc)
+    local = logic.get_local_date_parts(now_utc, int(user.get("tz_offset_min") or 180))
+    candidates, used_ai, model_used, smart_reply = await ai_parser.extract_tasks_with_ai(
+        api_key=api_key,
+        audio_bytes=audio_bytes,
+        audio_mime=audio_mime,
+        today_iso=local["iso_date"],
+        tomorrow_iso=local["tomorrow_iso"],
+        is_morning_window=5 <= local["hour"] < 12,
+        preferred_model=str(user.get("ai_model") or ai_parser.PRIMARY_MODEL),
+    )
+    return {
+        "ok": True,
+        "used_ai": used_ai,
+        "model": model_used,
+        "reply": smart_reply,
+        "tasks": candidates,
     }
 
 
@@ -714,6 +756,6 @@ async def api_sync(
             "streak_days": int(user.get("streak_days") or 0),
             "morning_done_today": user.get("morning_done_date") == local["iso_date"],
             "morning_mode": user.get("morning_mode") or "habit",
-            "has_ai_key": bool(user.get("ai_key")),
+            "has_ai_key": bool(user.get("ai_key") or DEFAULT_GEMINI_KEY),
         },
     }

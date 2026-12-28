@@ -3,7 +3,7 @@ from __future__ import annotations
 import contextlib
 import os
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -110,6 +110,18 @@ def init_db(db_path: str | None = None) -> None:
 
             CREATE INDEX IF NOT EXISTS idx_korobka_tasks_lookup
                 ON korobka_tasks (chat_id, bucket, is_done);
+
+            CREATE TABLE IF NOT EXISTS korobka_chat_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                chat_id INTEGER NOT NULL,
+                role TEXT NOT NULL,
+                text TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (chat_id) REFERENCES korobka_users(chat_id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_korobka_chat_history_chat
+                ON korobka_chat_history (chat_id, id DESC);
             """
         )
         cols = {row["name"] for row in conn.execute("PRAGMA table_info(korobka_users)").fetchall()}
@@ -339,3 +351,58 @@ def sync_tasks_from_webapp(
                 f"DELETE FROM korobka_tasks WHERE chat_id = ? AND id IN ({placeholders})",
                 [int(chat_id), *to_delete],
             )
+
+
+def append_chat_history(
+    chat_id: int,
+    role: str,
+    text: str,
+    db_path: str | None = None,
+) -> None:
+    clean = (text or "").strip()[:300]
+    if not clean:
+        return
+    with _connect(db_path) as conn:
+        conn.execute(
+            "INSERT INTO korobka_chat_history (chat_id, role, text, created_at) VALUES (?, ?, ?, ?)",
+            (int(chat_id), str(role), clean, _now_iso()),
+        )
+        conn.execute(
+            """
+            DELETE FROM korobka_chat_history
+            WHERE chat_id = ?
+              AND id NOT IN (
+                  SELECT id FROM korobka_chat_history
+                  WHERE chat_id = ?
+                  ORDER BY id DESC
+                  LIMIT 12
+              )
+            """,
+            (int(chat_id), int(chat_id)),
+        )
+
+
+def get_recent_history(
+    chat_id: int,
+    *,
+    limit: int = 6,
+    max_age_minutes: int = 120,
+    db_path: str | None = None,
+) -> list[dict[str, str]]:
+    cutoff = (datetime.now(timezone.utc) - timedelta(minutes=max_age_minutes)).isoformat()
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT role, text FROM korobka_chat_history
+            WHERE chat_id = ? AND created_at >= ?
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (int(chat_id), cutoff, int(limit)),
+        ).fetchall()
+    return [{"role": str(r["role"]), "text": str(r["text"])} for r in reversed(rows)]
+
+
+def clear_chat_history(chat_id: int, db_path: str | None = None) -> None:
+    with _connect(db_path) as conn:
+        conn.execute("DELETE FROM korobka_chat_history WHERE chat_id = ?", (int(chat_id),))

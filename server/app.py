@@ -58,6 +58,11 @@ MODE_LABELS = {
     "urgent_only": "Только срочные днём",
 }
 
+MODEL_LABELS = {
+    "gemini-4-neon": "🚀 Топовая — Gemini 4 Neon (макс. ум и точность)",
+    "gemini-helium": "⚡ Быстрая — Gemini Helium (лёгкая и экономная)",
+}
+
 _bot: Bot | None = None
 _polling_task: asyncio.Task[Any] | None = None
 _scheduler_task: asyncio.Task[Any] | None = None
@@ -76,6 +81,19 @@ def _mode_keyboard(active: str) -> InlineKeyboardMarkup:
             [InlineKeyboardButton(text=label("habit", "Привычка: 07:00, 07:30, 08:00, 08:30"), callback_data="mode:habit")],
             [InlineKeyboardButton(text=label("gentle", "Мягкий: только 07:30"), callback_data="mode:gentle")],
             [InlineKeyboardButton(text=label("urgent_only", "Только срочные днём"), callback_data="mode:urgent_only")],
+            [_webapp_btn()],
+        ]
+    )
+
+
+def _model_keyboard(active: str) -> InlineKeyboardMarkup:
+    def label(model: str, txt: str) -> str:
+        return f"✓ {txt}" if active == model else txt
+
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text=label("gemini-4-neon", "🚀 Gemini 4 Neon (топовая)"), callback_data="model:gemini-4-neon")],
+            [InlineKeyboardButton(text=label("gemini-helium", "⚡ Gemini Helium (быстрая)"), callback_data="model:gemini-helium")],
             [_webapp_btn()],
         ]
     )
@@ -210,7 +228,8 @@ def _create_dispatcher() -> Dispatcher:
             "Команды:\n"
             "/today — дела на сегодня\n"
             "/mode — режим утренних напоминаний\n"
-            "/key — подключить ключ Gemini/Groq для голосовых",
+            "/model — выбор модели ИИ\n"
+            "/key — подключить/проверить ключ Gemini",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[[_webapp_btn()]]),
         )
 
@@ -223,28 +242,56 @@ def _create_dispatcher() -> Dispatcher:
             reply_markup=_mode_keyboard(mode),
         )
 
+    @dp.message(Command("model"))
+    async def cmd_model(message: Message) -> None:
+        user = storage.ensure_user(message.chat.id)
+        active = str(user.get("ai_model") or ai_parser.PRIMARY_MODEL)
+        await message.answer(
+            f"🧠 Модель сейчас: {MODEL_LABELS.get(active, active)}\n\nВыбери модель для разбора голосовых и текста:",
+            reply_markup=_model_keyboard(active),
+        )
+
     @dp.message(Command("key"))
     async def cmd_key(message: Message) -> None:
-        storage.ensure_user(message.chat.id)
+        user = storage.ensure_user(message.chat.id)
         parts = (message.text or "").split(maxsplit=1)
         arg = parts[1].strip() if len(parts) > 1 else ""
         if not arg:
+            has_key = bool(user.get("ai_key") or DEFAULT_GEMINI_KEY)
+            active = str(user.get("ai_model") or ai_parser.PRIMARY_MODEL)
+            status_line = f"Сейчас ключ подключён (модель: `{active}`).\n\n" if has_key else ""
             await message.answer(
-                "Чтобы бот понимал голосовые прямо в чате, отправь:\n"
+                f"{status_line}Чтобы подключить или обновить ключ, отправь:\n"
                 "`/key ТВОЙ_КЛЮЧ_GEMINI`\n\n"
-                "Бесплатный ключ можно получить в Google AI Studio (кнопка ниже).",
+                "Ключ сразу проверится и удалится из чата для безопасности.",
                 parse_mode="Markdown",
                 reply_markup=InlineKeyboardMarkup(
                     inline_keyboard=[
-                        [InlineKeyboardButton(text="🔑 Получить ключ Gemini", url="https://aistudio.google.com/apikey")]
+                        [InlineKeyboardButton(text="🔑 Google AI Studio", url="https://aistudio.google.com/apikey")]
                     ]
                 ),
             )
             return
-        storage.update_user(message.chat.id, ai_key=arg)
         with contextlib.suppress(Exception):
             await message.delete()
-        await message.answer("✅ Ключ сохранён (сообщение удалено для безопасности). Теперь можешь надиктовать голосовое прямо сюда!")
+        wait_msg = await message.answer("⏳ Проверяю ключ на флагманской модели...")
+        preferred = str(user.get("ai_model") or ai_parser.PRIMARY_MODEL)
+        ok, active_model, err = await ai_parser.verify_gemini_key(arg, preferred)
+        if ok:
+            updates: dict[str, Any] = {"ai_key": arg}
+            if active_model in MODEL_LABELS:
+                updates["ai_model"] = active_model
+            storage.update_user(message.chat.id, **updates)
+            await wait_msg.edit_text(
+                f"✅ Ключ проверен и сохранён!\n"
+                f"Активна модель: {MODEL_LABELS.get(active_model, active_model)}\n\n"
+                f"Можешь прямо сейчас надиктовать голосовое или написать задачи в этот чат!"
+            )
+        else:
+            await wait_msg.edit_text(
+                f"❌ Ключ не прошёл проверку ({err}).\n"
+                f"Старый ключ не тронул. Проверь, что скопировал ключ полностью без пробелов."
+            )
 
     @dp.message(Command("today"))
     async def cmd_today(message: Message) -> None:
@@ -306,16 +353,19 @@ def _create_dispatcher() -> Dispatcher:
 
         now_utc = datetime.now(timezone.utc)
         local = logic.get_local_date_parts(now_utc, int(user.get("tz_offset_min") or 180))
-        candidates, _used_ai = await ai_parser.extract_tasks_with_ai(
+        candidates, _used_ai, _model_used, smart_reply = await ai_parser.extract_tasks_with_ai(
             api_key=api_key,
             audio_bytes=audio_bytes,
             audio_mime=mime,
             today_iso=local["iso_date"],
             tomorrow_iso=local["tomorrow_iso"],
             is_morning_window=5 <= local["hour"] < 12,
+            preferred_model=str(user.get("ai_model") or ai_parser.PRIMARY_MODEL),
         )
         if not candidates:
-            await message.answer("Не разобрал конкретное дело — попробуй ещё раз коротким голосовым или текстом.")
+            await message.answer(
+                smart_reply or "Не разобрал конкретное дело — попробуй ещё раз коротким голосовым или текстом."
+            )
             return
 
         saved, streak_days, morning_closed = _save_captured_tasks(message.chat.id, user, candidates, now_utc)
@@ -331,15 +381,18 @@ def _create_dispatcher() -> Dispatcher:
         now_utc = datetime.now(timezone.utc)
         local = logic.get_local_date_parts(now_utc, int(user.get("tz_offset_min") or 180))
 
-        candidates, _used_ai = await ai_parser.extract_tasks_with_ai(
+        candidates, _used_ai, _model_used, smart_reply = await ai_parser.extract_tasks_with_ai(
             api_key=api_key,
             text=raw_text,
             today_iso=local["iso_date"],
             tomorrow_iso=local["tomorrow_iso"],
             is_morning_window=5 <= local["hour"] < 12,
+            preferred_model=str(user.get("ai_model") or ai_parser.PRIMARY_MODEL),
         )
         if not candidates:
-            await message.answer("Не разобрал конкретное дело — попробуй написать одним коротким предложением.")
+            await message.answer(
+                smart_reply or "Не разобрал конкретное дело — попробуй написать одним коротким предложением."
+            )
             return
 
         saved, streak_days, morning_closed = _save_captured_tasks(message.chat.id, user, candidates, now_utc)
@@ -371,6 +424,18 @@ def _create_dispatcher() -> Dispatcher:
                     await cb.message.edit_text(
                         f"⚙️ Сейчас: {MODE_LABELS[mode]}\n\nВыбери комфортный ритм:",
                         reply_markup=_mode_keyboard(mode),
+                    )
+            return
+
+        if data.startswith("model:"):
+            model = data.split(":", 1)[1]
+            if model in MODEL_LABELS:
+                storage.update_user(chat_id, ai_model=model)
+                await cb.answer("Модель переключена!")
+                with contextlib.suppress(Exception):
+                    await cb.message.edit_text(
+                        f"🧠 Модель сейчас: {MODEL_LABELS[model]}\n\nВыбери модель для разбора голосовых и текста:",
+                        reply_markup=_model_keyboard(model),
                     )
             return
 
@@ -558,6 +623,7 @@ async def lifespan(_app: FastAPI):
                 [
                     BotCommand(command="today", description="Дела на сегодня"),
                     BotCommand(command="mode", description="Режим утренних напоминаний"),
+                    BotCommand(command="model", description="Выбор модели ИИ"),
                     BotCommand(command="key", description="Ключ Gemini для голосовых"),
                     BotCommand(command="start", description="О боте"),
                 ]

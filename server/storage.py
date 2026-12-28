@@ -21,6 +21,7 @@ USER_ALLOWED_FIELDS = {
     "urgent_ping_date",
     "urgent_ping_slots",
     "ai_key",
+    "ai_model",
 }
 
 TASK_ALLOWED_FIELDS = {
@@ -80,6 +81,7 @@ def init_db(db_path: str | None = None) -> None:
                 urgent_ping_date TEXT,
                 urgent_ping_slots TEXT NOT NULL DEFAULT '',
                 ai_key TEXT,
+                ai_model TEXT NOT NULL DEFAULT 'gemini-4-neon',
                 updated_at TEXT NOT NULL
             );
 
@@ -110,6 +112,11 @@ def init_db(db_path: str | None = None) -> None:
                 ON korobka_tasks (chat_id, bucket, is_done);
             """
         )
+        cols = {row["name"] for row in conn.execute("PRAGMA table_info(korobka_users)").fetchall()}
+        if "ai_model" not in cols:
+            conn.execute(
+                "ALTER TABLE korobka_users ADD COLUMN ai_model TEXT NOT NULL DEFAULT 'gemini-4-neon'"
+            )
 
 
 def _row_to_task(row: sqlite3.Row) -> dict[str, Any]:

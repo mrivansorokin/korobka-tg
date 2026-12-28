@@ -29,6 +29,16 @@ TOMORROW_RE = re.compile(r"(?:^|\s)завтра(?=$|\s|[.,!;:])", re.IGNORECASE)
 SOON_RE = re.compile(r"послезавтра|2[\s–-]+3\s*дня|пару\s*дней", re.IGNORECASE)
 WEEK_RE = re.compile(r"на\s+(?:этой\s+)?неделе|эту\s+неделю", re.IGNORECASE)
 TODAY_RE = re.compile(r"(?:^|\s)(?:сегодня|утром|дн[её]м|вечером)(?=$|\s|[.,!;:])", re.IGNORECASE)
+SMALLTALK_RE = re.compile(
+    r"^(?:привет|приветик|здравствуй(?:те)?|доброе\s+утро|добрый\s+(?:день|вечер)|"
+    r"салют|хай|йо|тест(?:ирую)?|проверка|как\s+дела|что\s+умеешь|спасибо|благодарю|"
+    r"ок(?:ей)?|понял|понятно|хорошо|ладно|пока|hi|hello|test)[\s!.?,]*$",
+    re.IGNORECASE,
+)
+
+
+def is_smalltalk_only(text: str) -> bool:
+    return bool(SMALLTALK_RE.match((text or "").strip()))
 
 MORNING_COPY: dict[str, str] = {
     "07:00": (
@@ -129,6 +139,8 @@ def parse_russian_tasks_fallback(
     today_iso: str,
     tomorrow_iso: str,
 ) -> list[dict[str, Any]]:
+    if is_smalltalk_only(raw_text):
+        return []
     parts = [p.strip() for p in SPLIT_CONNECTORS_RE.split(raw_text or "") if p.strip()]
     results: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -195,11 +207,11 @@ def decide_morning_action(user: dict[str, Any], local: dict[str, Any]) -> dict[s
     slot: str | None = None
     if hour == 7 and 0 <= minute <= 19:
         slot = "07:00"
-    elif hour == 7 and 25 <= minute <= 49:
+    elif hour == 7 and 30 <= minute <= 49:
         slot = "07:30"
     elif hour == 8 and 0 <= minute <= 19:
         slot = "08:00"
-    elif hour == 8 and 25 <= minute <= 49:
+    elif hour == 8 and 30 <= minute <= 49:
         slot = "08:30"
 
     if not slot:
@@ -268,7 +280,7 @@ def decide_daytime_reminders(
     urgent_slot: str | None = None
     if hour == 13 and 0 <= minute <= 19:
         urgent_slot = "13:00"
-    elif hour == 17 and 25 <= minute <= 49:
+    elif hour == 17 and 30 <= minute <= 49:
         urgent_slot = "17:30"
 
     urgent_tasks: list[dict[str, Any]] = []

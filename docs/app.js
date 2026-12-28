@@ -1970,54 +1970,43 @@ async function transcribeWithAI(blob) {
     'Если сказана одна мысль — верни массив из одного элемента. Если тишина — верни [].';
 
   let rawText = "";
-  const interResp = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-goog-api-key": key,
-      "Api-Revision": "2026-05-20",
-    },
-    body: JSON.stringify({
-      model: "gemini-4-hydrogen",
-      input: [
-        { type: "text", text: prompt },
-        { type: "audio", data: b64, mime_type: baseMime },
-      ],
-    }),
-  });
-
-  if (interResp.ok) {
-    const d = await interResp.json();
-    if (d.output_text) {
-      rawText = d.output_text;
-    } else if (Array.isArray(d.steps)) {
-      for (const s of d.steps) {
-        for (const c of s.content || []) {
-          if (c.type === "text" && c.text) rawText += c.text;
+  const modelsToTry = ["gemini-4-neon", "gemini-helium"];
+  let lastErr = "";
+  for (const model of modelsToTry) {
+    const interResp = await fetch("https://generativelanguage.googleapis.com/v1/interactions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": key,
+        "Api-Revision": "2026-05-20",
+      },
+      body: JSON.stringify({
+        model,
+        store: false,
+        input: [
+          { type: "text", text: prompt },
+          { type: "audio", data: b64, mime_type: baseMime },
+        ],
+      }),
+    });
+    if (interResp.ok) {
+      const d = await interResp.json();
+      if (d.output_text) {
+        rawText = d.output_text;
+      } else if (Array.isArray(d.steps)) {
+        for (const s of d.steps) {
+          for (const c of s.content || []) {
+            if (c.type === "text" && c.text) rawText += c.text;
+          }
         }
       }
+      if (rawText) break;
+    } else {
+      lastErr = `Gemini (${model}) HTTP ${interResp.status}`;
     }
-  } else {
-    const gcResp = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(key)}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [
-            {
-              parts: [
-                { text: prompt },
-                { inline_data: { mime_type: baseMime, data: b64 } },
-              ],
-            },
-          ],
-        }),
-      }
-    );
-    if (!gcResp.ok) throw new Error(`Gemini HTTP ${gcResp.status}`);
-    const gcData = await gcResp.json();
-    rawText = gcData.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") || "";
+  }
+  if (!rawText) {
+    throw new Error(lastErr || "Gemini empty response");
   }
 
   const cleaned = rawText.replace(/```json|```/gi, "").trim();

@@ -220,19 +220,27 @@ def _create_dispatcher() -> Dispatcher:
     async def cmd_start(message: Message) -> None:
         storage.ensure_user(message.chat.id)
         await message.answer(
-            "Привет! Теперь в Коробку не нужно заходить, чтобы записать мысли.\n\n"
-            "🎙 Просто надиктуй голосовое или напиши текст прямо в этот чат — "
-            "я сам аккуратно разберу всё в задачи.\n"
-            "🌅 Утром (07:00, 07:30, 08:00, 08:30 МСК) мягко напомню разгрузить голову. "
-            "Как только ответишь — замолкаю до завтра.\n"
-            "🌙 Ночью (21:00–06:59) — полная тишина.\n\n"
+            "Привет! Я твой личный ассистент по делам, календарю и планированию в «Коробке».\n\n"
+            "🎙 Просто надиктуй голосовое или напиши в чат:\n"
+            "• Накидай мысли — сам соберу чёткие задачи\n"
+            "• Спроси совет по дню («с чего начать?», «как разгрузить план?»)\n"
+            "• Управляй делами словами («перенеси звонок на 16:00», «Ивану уже позвонил, закрывай»)\n\n"
+            "🎯 Держу фокус только на задачах и планировании — в посторонние темы не ухожу и не жгу токены.\n"
+            "🌅 Утром (07:00, 07:30, 08:00, 08:30 МСК) мягко напомню разгрузить голову. Ночью (21:00–06:59) — тишина.\n\n"
             "Команды:\n"
             "/today — дела на сегодня\n"
+            "/clear — сбросить контекст диалога\n"
             "/mode — режим утренних напоминаний\n"
             "/model — выбор модели ИИ\n"
             "/key — подключить/проверить ключ Gemini",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[[_webapp_btn()]]),
         )
+
+    @dp.message(Command("clear"))
+    async def cmd_clear(message: Message) -> None:
+        storage.ensure_user(message.chat.id)
+        storage.clear_chat_history(message.chat.id)
+        await message.answer("🧹 Память диалога очищена. Дела в Коробке на месте!")
 
     @dp.message(Command("mode"))
     async def cmd_mode(message: Message) -> None:
@@ -321,28 +329,169 @@ def _create_dispatcher() -> Dispatcher:
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[done_row, [_webapp_btn()]]),
         )
 
-    @dp.message(F.voice | F.audio)
-    async def handle_voice(message: Message, bot: Bot) -> None:
-        user = storage.ensure_user(message.chat.id)
+    async def _process_assistant_turn(
+        message: Message,
+        bot: Bot,
+        *,
+        raw_text: str | None = None,
+        audio_bytes: bytes | None = None,
+        audio_mime: str = "audio/ogg",
+    ) -> None:
+        chat_id = message.chat.id
+        user = storage.ensure_user(chat_id)
         api_key = (user.get("ai_key") or DEFAULT_GEMINI_KEY or "").strip()
-        if not api_key:
+        if audio_bytes and not api_key:
             await message.answer(
-                "🎙 Чтобы я расшифровывал голосовые прямо в чате, подключи бесплатный ключ Gemini:\n"
-                "1. Получи ключ по кнопке ниже (или просто открой Коробку — если ключ уже там, он сам синхронизируется)\n"
-                "2. Либо отправь мне: `/key ТВОЙ_КЛЮЧ`",
+                "🎙 Чтобы я расшифровывал голосовые прямо в чате, подключи ключ Gemini через `/key ТВОЙ_КЛЮЧ`.",
                 parse_mode="Markdown",
-                reply_markup=InlineKeyboardMarkup(
-                    inline_keyboard=[
-                        [InlineKeyboardButton(text="🔑 Получить ключ Gemini", url="https://aistudio.google.com/apikey")],
-                        [_webapp_btn()],
-                    ]
-                ),
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[[_webapp_btn()]]),
             )
             return
 
         with contextlib.suppress(Exception):
-            await bot.send_chat_action(message.chat.id, ChatAction.TYPING)
+            await bot.send_chat_action(chat_id, ChatAction.TYPING)
 
+        now_utc = datetime.now(timezone.utc)
+        local = logic.get_local_date_parts(now_utc, int(user.get("tz_offset_min") or 180))
+        all_tasks = storage.list_tasks(chat_id)
+        for r in logic.rollover_tasks(all_tasks, local["iso_date"]):
+            storage.update_task(chat_id, r["id"], bucket=r["bucket"], due_date=r["due_date"])
+
+        history = storage.get_recent_history(chat_id, limit=6, max_age_minutes=120)
+        res = await ai_parser.run_planning_assistant(
+            api_key=api_key,
+            text=raw_text,
+            audio_bytes=audio_bytes,
+            audio_mime=audio_mime,
+            tasks=all_tasks,
+            history=history,
+            today_iso=local["iso_date"],
+            tomorrow_iso=local["tomorrow_iso"],
+            local_hhmm=local["hhmm"],
+            is_morning_window=5 <= local["hour"] < 12,
+            streak_days=int(user.get("streak_days") or 0),
+            preferred_model=str(user.get("ai_model") or ai_parser.PRIMARY_MODEL),
+        )
+
+        if res.get("off_topic"):
+            await message.answer(
+                res.get("reply")
+                or "Я ассистент только по делам, календарю и планированию. Чем помочь по задачам?"
+            )
+            return
+
+        existing_by_id = {int(t["id"]): t for t in all_tasks}
+        added_rows: list[dict[str, Any]] = []
+        streak_days = int(user.get("streak_days") or 0)
+        morning_closed = False
+
+        if res.get("add"):
+            added_rows, streak_days, morning_closed = _save_captured_tasks(
+                chat_id, user, res["add"], now_utc
+            )
+
+        completed_titles: list[str] = []
+        for tid in res.get("complete") or []:
+            task = existing_by_id.get(int(tid))
+            if task and not task.get("is_done"):
+                storage.update_task(
+                    chat_id,
+                    int(tid),
+                    is_done=True,
+                    done_at=f"{local['iso_date']}T{local['hhmm']}:00",
+                    snoozed_until=None,
+                )
+                completed_titles.append(str(task["title"]))
+
+        updated_lines: list[str] = []
+        for upd in res.get("update") or []:
+            tid = int(upd["id"])
+            task = existing_by_id.get(tid)
+            if not task:
+                continue
+            fields: dict[str, Any] = {k: v for k, v in upd.items() if k != "id"}
+            if "start_time" in fields and fields["start_time"] != task.get("start_time"):
+                fields["reminded_time_key"] = None
+            storage.update_task(chat_id, tid, **fields)
+            notes: list[str] = []
+            if "start_time" in fields:
+                notes.append(fields["start_time"] or "без времени")
+            if "bucket" in fields:
+                notes.append(
+                    {"today": "сегодня", "soon": "2–3 дня/завтра", "week": "неделя", "inbox": "коробка"}.get(
+                        fields["bucket"], fields["bucket"]
+                    )
+                )
+            if "is_priority" in fields:
+                notes.append("🔥 важно" if fields["is_priority"] else "обычный")
+            title_shown = fields.get("title") or task["title"]
+            suffix = f" ({', '.join(notes)})" if notes else ""
+            updated_lines.append(f"✏️ {title_shown}{suffix}")
+
+        deleted_titles: list[str] = []
+        for tid in res.get("delete") or []:
+            task = existing_by_id.get(int(tid))
+            if task and task.get("bucket") != "trash":
+                storage.update_task(chat_id, int(tid), bucket="trash", trash_reason="not_important")
+                deleted_titles.append(str(task["title"]))
+
+        sections: list[str] = []
+        reply_text = (res.get("reply") or "").strip()
+        if reply_text:
+            sections.append(reply_text)
+        if added_rows:
+            head = (
+                f"✅ Записал ({len(added_rows)}). 🔥 Серия утра: {streak_days} дн."
+                if morning_closed
+                else f"📥 Записал ({len(added_rows)}):"
+            )
+            sections.append(head + "\n" + "\n".join(_format_task_line(t, i) for i, t in enumerate(added_rows)))
+            if morning_closed:
+                sections.append("Утренние напоминания на сегодня выключил.")
+        if completed_titles:
+            sections.append("✅ Выполнено:\n" + "\n".join(f"• {t}" for t in completed_titles))
+        if updated_lines:
+            sections.append("\n".join(updated_lines))
+        if deleted_titles:
+            sections.append("🗑 Убрано:\n" + "\n".join(f"• {t}" for t in deleted_titles))
+
+        if not sections:
+            await message.answer("Не разобрал конкретное дело — напиши или надиктуй чуть конкретнее.")
+            return
+
+        kb_rows: list[list[InlineKeyboardButton]] = []
+        if len(added_rows) == 1:
+            t0 = added_rows[0]
+            kb_rows.append(
+                [
+                    InlineKeyboardButton(text="✅ Сделал", callback_data=f"done:{t0['id']}"),
+                    InlineKeyboardButton(
+                        text="Снять 🔥" if t0.get("is_priority") else "🔥 Важно",
+                        callback_data=f"prio:{t0['id']}",
+                    ),
+                    InlineKeyboardButton(text="🗑", callback_data=f"del:{t0['id']}"),
+                ]
+            )
+        elif len(added_rows) > 1:
+            kb_rows.append(
+                [
+                    InlineKeyboardButton(text=f"✅ {i + 1}", callback_data=f"done:{t['id']}")
+                    for i, t in enumerate(added_rows[:4])
+                ]
+            )
+        kb_rows.append([_webapp_btn()])
+
+        final_text = "\n\n".join(sections)
+        await message.answer(
+            final_text,
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=kb_rows),
+        )
+
+        storage.append_chat_history(chat_id, "user", raw_text or "[голосовое сообщение]")
+        storage.append_chat_history(chat_id, "assistant", reply_text or final_text[:280])
+
+    @dp.message(F.voice | F.audio)
+    async def handle_voice(message: Message, bot: Bot) -> None:
         file_id = message.voice.file_id if message.voice else message.audio.file_id
         mime = (
             (message.voice.mime_type if message.voice else message.audio.mime_type)
@@ -350,54 +499,19 @@ def _create_dispatcher() -> Dispatcher:
         )
         buf = io.BytesIO()
         await bot.download(file_id, destination=buf)
-        audio_bytes = buf.getvalue()
-
-        now_utc = datetime.now(timezone.utc)
-        local = logic.get_local_date_parts(now_utc, int(user.get("tz_offset_min") or 180))
-        candidates, _used_ai, _model_used, smart_reply = await ai_parser.extract_tasks_with_ai(
-            api_key=api_key,
-            audio_bytes=audio_bytes,
+        await _process_assistant_turn(
+            message,
+            bot,
+            audio_bytes=buf.getvalue(),
             audio_mime=mime,
-            today_iso=local["iso_date"],
-            tomorrow_iso=local["tomorrow_iso"],
-            is_morning_window=5 <= local["hour"] < 12,
-            preferred_model=str(user.get("ai_model") or ai_parser.PRIMARY_MODEL),
         )
-        if not candidates:
-            await message.answer(
-                smart_reply or "Не разобрал конкретное дело — попробуй ещё раз коротким голосовым или текстом."
-            )
-            return
-
-        saved, streak_days, morning_closed = _save_captured_tasks(message.chat.id, user, candidates, now_utc)
-        await _reply_with_saved(message, saved, streak_days, morning_closed)
 
     @dp.message((F.text & ~F.text.startswith("/")) | F.caption)
-    async def handle_text(message: Message) -> None:
+    async def handle_text(message: Message, bot: Bot) -> None:
         raw_text = (message.text or message.caption or "").strip()
         if not raw_text:
             return
-        user = storage.ensure_user(message.chat.id)
-        api_key = (user.get("ai_key") or DEFAULT_GEMINI_KEY or "").strip()
-        now_utc = datetime.now(timezone.utc)
-        local = logic.get_local_date_parts(now_utc, int(user.get("tz_offset_min") or 180))
-
-        candidates, _used_ai, _model_used, smart_reply = await ai_parser.extract_tasks_with_ai(
-            api_key=api_key,
-            text=raw_text,
-            today_iso=local["iso_date"],
-            tomorrow_iso=local["tomorrow_iso"],
-            is_morning_window=5 <= local["hour"] < 12,
-            preferred_model=str(user.get("ai_model") or ai_parser.PRIMARY_MODEL),
-        )
-        if not candidates:
-            await message.answer(
-                smart_reply or "Не разобрал конкретное дело — попробуй написать одним коротким предложением."
-            )
-            return
-
-        saved, streak_days, morning_closed = _save_captured_tasks(message.chat.id, user, candidates, now_utc)
-        await _reply_with_saved(message, saved, streak_days, morning_closed)
+        await _process_assistant_turn(message, bot, raw_text=raw_text)
 
     @dp.callback_query()
     async def handle_callback(cb: CallbackQuery) -> None:
@@ -623,6 +737,7 @@ async def lifespan(_app: FastAPI):
             await _bot.set_my_commands(
                 [
                     BotCommand(command="today", description="Дела на сегодня"),
+                    BotCommand(command="clear", description="Очистить контекст диалога"),
                     BotCommand(command="mode", description="Режим утренних напоминаний"),
                     BotCommand(command="model", description="Выбор модели ИИ"),
                     BotCommand(command="key", description="Ключ Gemini для голосовых"),
